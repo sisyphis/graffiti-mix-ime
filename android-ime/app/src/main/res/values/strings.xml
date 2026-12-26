@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GraffitiMix 輸入法</string>
+    <string name="ime_name">GraffitiMix 塗鴉蝦音</string>
+    <string name="subtype_zh_tw">繁體中文 / Graffiti / 嘸蝦米 / 手寫注音</string>
+    <string name="cin_import_title">匯入嘸蝦米 .cin 字根表</string>
+    <string name="stroke_guide_title">Graffiti 與注音筆畫對照圖卡</string>
+</resources>

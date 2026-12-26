@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GraffitiMix IME — 塗鴉蝦音手寫輸入法互動原型</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230284c7'/><text x='16' y='23' font-size='18' text-anchor='middle' fill='white'>筆</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="layout">
+    <!-- Left / Main: Realistic Mobile Phone IME Simulator -->
+    <main class="phone-shell">
+      <header class="phone-topbar">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <strong>GraffitiMix IME</strong>
+          <span class="badge">互動測試原型</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-guide" class="icon-btn" title="筆畫對照圖卡">📖 筆畫圖卡</button>
+          <button id="btn-cin" class="icon-btn" title="匯入 .cin 嘸蝦米字根表">📂 匯入 .cin</button>
+        </div>
+      </header>
+
+      <!-- Simulated Editor Screen -->
+      <section class="editor-area">
+        <textarea id="editor" rows="5" placeholder="在此測試手寫輸入（英文 Graffiti、數字、嘸蝦米、手寫注音、符號表）..."></textarea>
+        <div class="editor-footer">
+          <span id="status-pill" class="status-pill">載入字詞庫中...</span>
+          <button id="btn-clear-text" class="text-btn">清空文字</button>
+        </div>
+      </section>
+
+      <!-- IME Container (mirrors Android InputMethodService layout) -->
+      <section class="ime-panel" id="ime-panel">
+        <!-- Candidate + Composing + Disambiguation Row -->
+        <div class="candidate-strip">
+          <div id="composing-box" class="composing-box hidden"></div>
+          <div id="candidate-list" class="candidate-list" role="listbox" aria-label="候選字列表"></div>
+          <div id="disambig-list" class="disambig-list hidden" title="點選以替換剛才辨識的筆畫"></div>
+        </div>
+
+        <!-- Mode Selector Strip -->
+        <div class="mode-bar">
+          <button class="mode-btn active" data-mode="ENGLISH">英 ABC</button>
+          <button class="mode-btn" data-mode="NUMBER">數 123</button>
+          <button class="mode-btn" data-mode="BOSHIAMY">蝦 嘸蝦米</button>
+          <button class="mode-btn" data-mode="BOPOMOFO">注 手寫注音</button>
+          <button class="mode-btn" data-mode="SYMBOL">符 符號</button>
+        </div>
+
+        <!-- Full-Width Writing Pad (for ENGLISH, NUMBER, BOSHIAMY, BOPOMOFO) -->
+        <div class="pad-container" id="pad-container">
+          <canvas id="writing-pad" aria-label="手寫輸入區"></canvas>
+          <div class="pad-hud-top">
+            <span id="pad-mode-label" class="hud-chip">英文 Graffiti 1</span>
+            <span id="pad-state-indicator" class="hud-chip accent hidden"></span>
+          </div>
+          <div class="pad-watermark" id="pad-watermark">全寬單區手寫板 • →空白 ←退格 ↙換行 ↑Shift .符號</div>
+
+          <!-- Bopomofo optional quick-tone bar along right edge -->
+          <div class="tone-rail hidden" id="tone-rail" aria-label="快速聲調輔助鍵">
+            <button class="tone-key" data-tone="SPACE" title="一聲 / 送出">ˉ</button>
+            <button class="tone-key" data-tone="ˊ" title="二聲">ˊ</button>
+            <button class="tone-key" data-tone="ˇ" title="三聲">ˇ</button>
+            <button class="tone-key" data-tone="ˋ" title="四聲">ˋ</button>
+            <button class="tone-key" data-tone="˙" title="輕聲">˙</button>
+          </div>
+        </div>
+
+        <!-- Categorized Symbol Table Keyboard (for SYMBOL mode) -->
+        <div class="symbol-keyboard hidden" id="symbol-keyboard">
+          <div class="symbol-tabs" id="symbol-tabs"></div>
+          <div class="symbol-grid" id="symbol-grid"></div>
+          <div class="symbol-footer">
+            <label class="lock-toggle">
+              <input type="checkbox" id="symbol-lock" />
+              <span>鎖定符號鍵盤（連續輸入）</span>
+            </label>
+            <button id="btn-symbol-back" class="mini-btn">返回輸入</button>
+          </div>
+        </div>
+
+        <!-- Bottom Action Bar -->
+        <div class="action-bar">
+          <button id="act-shift" class="act-btn">⇧ Shift</button>
+          <button id="act-punct" class="act-btn">. 符號</button>
+          <button id="act-space" class="act-btn wide">空白 ␣</button>
+          <button id="act-backspace" class="act-btn">⌫</button>
+          <button id="act-enter" class="act-btn primary">↵</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Sidebar: Settings, .cin Importer, Live Debug Inspector -->
+    <aside class="inspector-panel">
+      <div class="card">
+        <h3>手寫參數與模式設定</h3>
+        <div class="setting-row">
+          <label for="timeout-slider">注音多筆畫停頓時間：<strong id="timeout-val">380 ms</strong></label>
+          <input id="timeout-slider" type="range" min="180" max="800" step="20" value="380" />
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-unistroke-only" />
+          <span>注音極速單筆模式（抬手立即辨識，免等第二筆）</span>
+        </label>
+        <div class="cin-status" id="cin-status">
+          嘸蝦米字根表：載入中...
+        </div>
+        <div class="drop-zone" id="cin-drop-zone">
+          拖曳本機 <code>.cin</code> 檔案到此處，或 <button id="btn-cin-inline" class="link-btn">選擇檔案</button>
+          <input type="file" id="cin-file-input" accept=".cin,.txt" hidden />
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>即時辨識除錯器</h3>
+        <div id="debug-summary" class="debug-summary">請在左側手寫板畫出一筆…</div>
+        <div id="debug-scores" class="debug-scores"></div>
+      </div>
+
+      <div class="card tips-card">
+        <h3>快速操作提示</h3>
+        <ul>
+          <li><strong>英文 / 數字</strong>：使用經典 Palm OS Graffiti 1 單筆畫（例如 <code>A</code> 無橫槓、<code>F</code> 左下、<code>T</code> 右下、<code>4</code> 寫 L 形）。</li>
+          <li><strong>單次符號</strong>：輕點手寫板一下（<code>.</code>），再畫 <code>? ! , - / ( ) @</code>。</li>
+          <li><strong>嘸蝦米</strong>：用 Graffiti 寫小寫英文字根（例如範例表試寫 <code>c a o</code> → 早/草/操，寫 <code>→</code> 送出、寫 <code>v</code> 選第二字）。</li>
+          <li><strong>手寫注音</strong>：自然多筆（如 <code>ㄊ</code>、<code>ㄨ</code>、<code>ㄓ</code>）或一筆連寫皆可！寫完後上方若出現快換晶片可一鍵替換。</li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Stroke Guide Modal -->
+  <div id="guide-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="guide-title">筆畫對照圖卡（綠點 ● 為起筆方向）</h2>
+        <button id="btn-close-guide" class="icon-btn">✕ 關閉</button>
+      </div>
+      <div class="guide-tabs" id="guide-tabs">
+        <button class="guide-tab active" data-tab="letters">Graffiti 英文 A-Z</button>
+        <button class="guide-tab" data-tab="numbers">Graffiti 數字 0-9</button>
+        <button class="guide-tab" data-tab="punctuation">Graffiti 符號 & 指令</button>
+        <button class="guide-tab" data-tab="bopomofo-multi">注音（自然多筆）</button>
+        <button class="guide-tab" data-tab="bopomofo-uni">注音（類 Graffiti 單筆）</button>
+      </div>
+      <div class="guide-grid" id="guide-grid"></div>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
