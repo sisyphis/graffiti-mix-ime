@@ -1,10 +1,15 @@
 package com.graffitiime.ime
 
+import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -12,13 +17,17 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.graffitiime.engine.*
+import java.util.concurrent.Executors
 
 /**
  * GraffitiMix Android InputMethodService:
  * Full-width Palm OS Graffiti 1 (English / Numbers / Punctuation),
- * Boshiamy (Graffiti radicals + .cin SQLite database),
+ * Boshiamy (Graffiti radicals + .cin SQLite + continuous DP segmentation),
  * Hybrid Handwritten Bopomofo (Natural Multistroke + Unistroke),
+ * Traditional Chinese Pinyin (Graffiti a-z auto-segmentation),
  * and Categorized Symbol Table Keyboard.
  */
 class GraffitiInputMethodService : InputMethodService() {
@@ -27,7 +36,10 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var symbolRepository: SymbolRepository
     private lateinit var boshiamyDatabase: BoshiamyDatabase
     private lateinit var demoCinStore: InMemoryBoshiamyStore
+    private lateinit var phraseLexicon: PhraseLexicon
 
+    private lateinit var rootView: LinearLayout
+    private lateinit var modeBar: LinearLayout
     private lateinit var composingView: TextView
     private lateinit var candidateContainer: LinearLayout
     private lateinit var disambigContainer: LinearLayout
@@ -35,9 +47,14 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var padWrapper: FrameLayout
     private lateinit var toneRail: LinearLayout
     private lateinit var symbolKeyboardView: SymbolKeyboardView
-    private val modeButtons = HashMap<InputMode, Button>()
+    private val modeButtons = LinkedHashMap<InputMode, Button>()
+    private var renderedModeOrder: List<InputMode> = emptyList()
     private lateinit var shiftBtn: Button
     private lateinit var punctBtn: Button
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val dbExecutor = Executors.newSingleThreadExecutor()
+    private var activeRepeatRunnable: Runnable? = null
 
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -52,31 +69,75 @@ class GraffitiInputMethodService : InputMethodService() {
 
         demoCinStore = InMemoryBoshiamyStore(CinParser.parse(demoCinText))
         boshiamyDatabase = BoshiamyDatabase(this)
+        phraseLexicon = PhraseLexicon(dictJson).apply {
+            loadUserFrequencies(boshiamyDatabase.loadUserPhrases())
+        }
+
         val activeStore: BoshiamyStore = if (boshiamyDatabase.hasCustomTable()) boshiamyDatabase else demoCinStore
+        val boshiamyEngine = BoshiamyEngine(activeStore, phraseLexicon).apply {
+            continuousMode = ImePrefs.boshiamyContinuous(this@GraffitiInputMethodService)
+            onPhraseCommitted = { phrase ->
+                dbExecutor.execute {
+                    try {
+                        boshiamyDatabase.recordUserPhrase(phrase)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        val pinyinComposer = PinyinComposer(dictJson, phraseLexicon).apply {
+            onPhraseCommitted = { phrase ->
+                dbExecutor.execute {
+                    try {
+                        boshiamyDatabase.recordUserPhrase(phrase)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
 
         controller = ImeStateController(
             graffitiRecognizer = GraffitiRecognizer(graffitiJson),
             bopomofoRecognizer = BopomofoRecognizer(bopomofoJson),
-            boshiamyEngine = BoshiamyEngine(activeStore),
-            bopomofoComposer = BopomofoComposer(dictJson)
+            boshiamyEngine = boshiamyEngine,
+            bopomofoComposer = BopomofoComposer(dictJson),
+            pinyinComposer = pinyinComposer
         )
         symbolRepository = SymbolRepository(symbolsJson, ImePrefs.get(this))
     }
 
     override fun onDestroy() {
+        stopRepeatKey()
+        dbExecutor.shutdown()
         super.onDestroy()
         if (::boshiamyDatabase.isInitialized) {
             boshiamyDatabase.close()
         }
     }
 
+    override fun onFinishInputView(finishingInput: Boolean) {
+        stopRepeatKey()
+        super.onFinishInputView(finishingInput)
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        stopRepeatKey()
         syncPreferencesAndStore()
         controller.resetComposing()
         if (::writingPad.isInitialized) {
             writingPad.cancelPendingStrokes()
-            refreshUi(ImeActionOutcome())
+            val ordered = ImePrefs.activeOrderedModes(this)
+            val targetMode = if (!restarting || controller.mode !in ordered) {
+                ImePrefs.initialMode(this)
+            } else {
+                controller.mode
+            }
+            val outcome = controller.setMode(targetMode)
+            if (targetMode == InputMode.SYMBOL) {
+                symbolKeyboardView.setPreferredTabForMode(controller.prevNonSymbolMode.isChineseMode())
+            }
+            refreshUi(outcome)
         }
     }
 
@@ -84,26 +145,72 @@ class GraffitiInputMethodService : InputMethodService() {
         val timeout = ImePrefs.bopomofoTimeoutMs(this)
         val uniOnly = ImePrefs.unistrokeOnly(this)
         val haptic = ImePrefs.hapticEnabled(this)
+        val boshiamyCont = ImePrefs.boshiamyContinuous(this)
 
         controller.unistrokeOnlyBopomofo = uniOnly
+        controller.boshiamyEngine.continuousMode = boshiamyCont
+        phraseLexicon.loadUserFrequencies(boshiamyDatabase.loadUserPhrases())
+
         val targetStore: BoshiamyStore = if (boshiamyDatabase.hasCustomTable()) boshiamyDatabase else demoCinStore
         controller.boshiamyEngine.setStore(targetStore)
+        controller.boshiamyEngine.invalidateCache()
 
         if (::writingPad.isInitialized) {
             writingPad.multiStrokeTimeoutMs = timeout
             writingPad.unistrokeOnly = uniOnly
             writingPad.hapticFeedbackEnabledPref = haptic
         }
+        if (::modeBar.isInitialized) {
+            rebuildModeBarIfNeeded()
+        }
+    }
+
+    private fun rebuildModeBarIfNeeded() {
+        val desiredOrder = ImePrefs.activeOrderedModes(this)
+        if (desiredOrder == renderedModeOrder && modeButtons.isNotEmpty()) return
+        renderedModeOrder = desiredOrder
+        modeBar.removeAllViews()
+        modeButtons.clear()
+
+        for (m in desiredOrder) {
+            val btn = Button(this).apply {
+                text = m.shortLabel
+                textSize = 14.5f
+                isAllCaps = false
+                minimumWidth = 0
+                minimumHeight = 0
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                setOnClickListener { switchMode(m) }
+            }
+            modeButtons[m] = btn
+            modeBar.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                marginStart = dp(2)
+                marginEnd = dp(2)
+            })
+        }
     }
 
     override fun onCreateInputView(): View {
-        val root = LinearLayout(this).apply {
+        @Suppress("DEPRECATION")
+        window?.window?.navigationBarColor = Color.parseColor("#0D1219")
+
+        rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#11161D"))
+            setBackgroundColor(Color.parseColor("#0D1219"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
+        }
+
+        // Prevent Android's bottom IME navigation bar (collapse keyboard button & switcher)
+        // from overlapping the bottom action bar (especially the leftmost Shift key).
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+            val navInsets = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(navInsets.left, 0, navInsets.right, navInsets.bottom)
+            insets
         }
 
         // 1. Candidate & Composing Strip
@@ -142,41 +249,21 @@ class GraffitiInputMethodService : InputMethodService() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = dp(6) })
 
-        root.addView(candidateStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+        rootView.addView(candidateStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
 
-        // 2. Mode Selector Strip (英 / 數 / 蝦 / 注 / 符)
-        val modeBar = LinearLayout(this).apply {
+        // 2. Mode Selector Strip (customizable order, short single-char labels: 英 / 數 / 蝦 / 注 / 拼 / 符)
+        modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(6), dp(5), dp(6), dp(5))
             setBackgroundColor(Color.parseColor("#141A23"))
         }
-        val modeSpecs = listOf(
-            InputMode.ENGLISH to "英 ABC",
-            InputMode.NUMBER to "數 123",
-            InputMode.BOSHIAMY to "蝦 嘸蝦米",
-            InputMode.BOPOMOFO to "注 注音",
-            InputMode.SYMBOL to "符 符號"
-        )
-        for ((m, label) in modeSpecs) {
-            val btn = Button(this).apply {
-                text = label
-                textSize = 11.5f
-                isAllCaps = false
-                minimumWidth = 0
-                minimumHeight = 0
-                setPadding(dp(2), dp(6), dp(2), dp(6))
-                setOnClickListener { switchMode(m) }
-            }
-            modeButtons[m] = btn
-            modeBar.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                marginStart = dp(2)
-                marginEnd = dp(2)
-            })
-        }
-        root.addView(modeBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        rebuildModeBarIfNeeded()
+        rootView.addView(modeBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // 3. Center Input Body (WritingPad + Bopomofo Tone Rail OR SymbolKeyboardView)
-        val bodyContainer = FrameLayout(this)
+        val bodyContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#11161D"))
+        }
 
         padWrapper = FrameLayout(this)
         writingPad = WritingPadView(this).apply {
@@ -262,7 +349,7 @@ class GraffitiInputMethodService : InputMethodService() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        root.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(235)))
+        rootView.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(235)))
 
         // 4. Bottom Action Bar (Shift, .Punct, Space, Backspace, Enter)
         val actionBar = LinearLayout(this).apply {
@@ -272,9 +359,30 @@ class GraffitiInputMethodService : InputMethodService() {
         }
 
         shiftBtn = makeActionBtn("⇧ Shift", 1f) { applyOutcome(controller.cycleShift()) }
-        punctBtn = makeActionBtn(". 符號", 1f) { applyOutcome(controller.togglePunctShift()) }
-        val spaceBtn = makeActionBtn("空白 ␣", 1.7f) { applyOutcome(controller.handleCommand("SPACE")) }
-        val bsBtn = makeActionBtn("⌫", 1f) { applyOutcome(controller.handleCommand("BACKSPACE")) }
+        punctBtn = makeActionBtn(". 符號", 1f) {
+            writingPad.cancelPendingStrokes()
+            applyOutcome(controller.togglePunctShift())
+        }
+        val spaceBtn = makeActionBtn("空白 ␣", 1.7f) {}
+        attachRepeatableTouchListener(
+            btn = spaceBtn,
+            initialDelayMs = 400L,
+            repeatIntervalMs = 90L,
+            blockRepeatWhenComposing = true
+        ) {
+            applyOutcome(controller.handleCommand("SPACE"))
+        }
+
+        val bsBtn = makeActionBtn("⌫", 1f) {}
+        attachRepeatableTouchListener(
+            btn = bsBtn,
+            initialDelayMs = 400L,
+            repeatIntervalMs = 65L,
+            blockRepeatWhenComposing = false
+        ) {
+            applyOutcome(controller.handleCommand("BACKSPACE"))
+        }
+
         val enterBtn = makeActionBtn("↵", 1f, primary = true) { applyOutcome(controller.handleCommand("RETURN")) }
 
         actionBar.addView(shiftBtn)
@@ -282,11 +390,57 @@ class GraffitiInputMethodService : InputMethodService() {
         actionBar.addView(spaceBtn)
         actionBar.addView(bsBtn)
         actionBar.addView(enterBtn)
-        root.addView(actionBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        rootView.addView(actionBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         syncPreferencesAndStore()
-        switchMode(InputMode.ENGLISH)
-        return root
+        switchMode(ImePrefs.initialMode(this))
+        ViewCompat.requestApplyInsets(rootView)
+        return rootView
+    }
+
+    private fun stopRepeatKey() {
+        activeRepeatRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeRepeatRunnable = null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachRepeatableTouchListener(
+        btn: Button,
+        initialDelayMs: Long,
+        repeatIntervalMs: Long,
+        blockRepeatWhenComposing: Boolean,
+        action: () -> Unit
+    ) {
+        btn.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stopRepeatKey()
+                    v.isPressed = true
+                    val hadComposing = controller.hasComposingBuffer()
+                    if (ImePrefs.hapticEnabled(this)) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    action()
+                    if (!(blockRepeatWhenComposing && hadComposing)) {
+                        val r = object : Runnable {
+                            override fun run() {
+                                action()
+                                mainHandler.postDelayed(this, repeatIntervalMs)
+                            }
+                        }
+                        activeRepeatRunnable = r
+                        mainHandler.postDelayed(r, initialDelayMs)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    stopRepeatKey()
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun makeActionBtn(label: String, weight: Float, primary: Boolean = false, onClick: () -> Unit): Button {
@@ -310,6 +464,11 @@ class GraffitiInputMethodService : InputMethodService() {
     private fun switchMode(newMode: InputMode) {
         writingPad.cancelPendingStrokes()
         val outcome = controller.setMode(newMode)
+        if (newMode == InputMode.SYMBOL) {
+            symbolKeyboardView.setPreferredTabForMode(controller.prevNonSymbolMode.isChineseMode())
+        } else {
+            ImePrefs.setLastMode(this, newMode)
+        }
         applyOutcome(outcome)
     }
 
@@ -343,8 +502,8 @@ class GraffitiInputMethodService : InputMethodService() {
         val isSymbol = m == InputMode.SYMBOL
         padWrapper.visibility = if (isSymbol) View.GONE else View.VISIBLE
         symbolKeyboardView.visibility = if (isSymbol) View.VISIBLE else View.GONE
-        toneRail.visibility = if (m == InputMode.BOPOMOFO) View.VISIBLE else View.GONE
-        writingPad.multiStrokeMode = (m == InputMode.BOPOMOFO)
+        toneRail.visibility = if (m == InputMode.BOPOMOFO && !controller.punctShift) View.VISIBLE else View.GONE
+        writingPad.multiStrokeMode = (m == InputMode.BOPOMOFO && !controller.punctShift)
         if (isSymbol) symbolKeyboardView.refresh()
 
         for ((modeKey, btn) in modeButtons) {
@@ -356,16 +515,25 @@ class GraffitiInputMethodService : InputMethodService() {
         writingPad.hudModeText = when (m) {
             InputMode.ENGLISH -> "英文 Graffiti 1"
             InputMode.NUMBER -> "數字 Graffiti 1"
-            InputMode.BOSHIAMY -> "嘸蝦米 (${controller.boshiamyEngine.tableName})"
+            InputMode.BOSHIAMY -> {
+                val suffix = if (controller.boshiamyEngine.continuousMode) "連續輸入" else "單字模式"
+                "嘸蝦米 (${controller.boshiamyEngine.tableName} • $suffix)"
+            }
             InputMode.BOPOMOFO -> if (controller.unistrokeOnlyBopomofo) "注音手寫（極速單筆）" else "注音手寫（多筆＋連寫）"
+            InputMode.PINYIN -> "漢語拼音（Graffiti 連續輸入）"
             InputMode.SYMBOL -> "符號表"
         }
 
         writingPad.watermarkText = when (m) {
             InputMode.ENGLISH -> "全寬單區手寫 • →空白 ←退格 ↙換行 ↑Shift .符號"
             InputMode.NUMBER -> "數字 0–9 • Graffiti 4(L形) 5(左下彎) • →空白 ←退格"
-            InputMode.BOSHIAMY -> "手寫字根 a–z • →送出第一字 • v 選第二字"
+            InputMode.BOSHIAMY -> if (controller.boshiamyEngine.continuousMode) {
+                "連續手寫字根 a–z（自動斷詞）• →送出首選 • .全形符號"
+            } else {
+                "手寫字根 a–z • →送出第一字 • v 選第二字 • .全形符號"
+            }
             InputMode.BOPOMOFO -> "手寫注音 ㄅ–ㄦ • →一聲/送出 ↗ˊ Vˇ ↘ˋ 點˙"
+            InputMode.PINYIN -> "手寫拼音 a–z（ü用v）• 自動斷詞 • →送出首選 • .全形符號"
             InputMode.SYMBOL -> ""
         }
 
@@ -374,7 +542,14 @@ class GraffitiInputMethodService : InputMethodService() {
             if (controller.shiftState == 1) stateHints.add("⇧ 大寫 (單次)")
             if (controller.shiftState == 2) stateHints.add("⇪ CAPS 鎖定")
         }
-        if (controller.punctShift) stateHints.add(". 符號模式（寫符號或再點一次輸出 .）")
+        if (controller.punctShift) {
+            val punctDesc = if (m.isChineseMode()) {
+                "。全形符號模式（寫符號或再點一次輸出 。）"
+            } else {
+                ". 符號模式（寫符號或再點一次輸出 .）"
+            }
+            stateHints.add(punctDesc)
+        }
         writingPad.hudStateText = stateHints.joinToString(" • ")
 
         shiftBtn.background = roundedBg(

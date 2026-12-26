@@ -16,6 +16,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.graffitiime.engine.BopomofoRecognizer
 import com.graffitiime.engine.GraffitiRecognizer
 import com.graffitiime.engine.Pt
@@ -37,6 +40,11 @@ class StrokeGuideActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         val gJson = assets.open("graffiti_templates.json").bufferedReader().use { it.readText() }
         val bJson = assets.open("bopomofo_templates.json").bufferedReader().use { it.readText() }
         graffiti = GraffitiRecognizer(gJson)
@@ -46,6 +54,14 @@ class StrokeGuideActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0D1117"))
             setPadding(dp(12), dp(16), dp(12), dp(12))
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left + dp(12), bars.top + dp(12), bars.right + dp(12), bars.bottom + dp(12))
+            insets
         }
 
         val header = LinearLayout(this).apply {
@@ -86,6 +102,7 @@ class StrokeGuideActivity : AppCompatActivity() {
         root.addView(gridScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
         renderTabs()
         renderGrid()
     }

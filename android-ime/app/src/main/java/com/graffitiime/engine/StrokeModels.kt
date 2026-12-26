@@ -12,7 +12,8 @@ enum class GraffitiMode {
     ENGLISH,
     NUMBER,
     PUNCTUATION,
-    BOSHIAMY
+    BOSHIAMY,
+    PINYIN
 }
 
 data class ScoredCandidate(

@@ -129,10 +129,11 @@ class GraffitiRecognizer(jsonString: String) {
         }
 
         // 3. Directional template matching
+        val isLetterPool = mode == GraffitiMode.ENGLISH || mode == GraffitiMode.BOSHIAMY || mode == GraffitiMode.PINYIN
         val pool = when (mode) {
             GraffitiMode.NUMBER -> numberTemplates
             GraffitiMode.PUNCTUATION -> punctTemplates
-            GraffitiMode.ENGLISH, GraffitiMode.BOSHIAMY -> letterTemplates
+            GraffitiMode.ENGLISH, GraffitiMode.BOSHIAMY, GraffitiMode.PINYIN -> letterTemplates
         }
 
         val normInput = StrokeUtils.normalizeSingleStroke(rawPoints)
@@ -143,6 +144,10 @@ class GraffitiRecognizer(jsonString: String) {
             if (prev == null || d < prev) {
                 bestByLabel[tpl.label] = d
             }
+        }
+
+        if (isLetterPool) {
+            applyLetterGeometricAdjustments(normInput, bestByLabel)
         }
 
         val ranked = bestByLabel.entries
@@ -157,6 +162,89 @@ class GraffitiRecognizer(jsonString: String) {
             distance = best.distance,
             topCandidates = ranked.take(5)
         )
+    }
+
+    /**
+     * Targeted geometric features that separate visually close pairs:
+     * - O (closed 4-quadrant loop) vs P (upper-half right loop, empty bottom-right, mid-height finish)
+     * - B (top-down/rightward start or right-side double-hump waist) vs D (bottom-up start, single arc)
+     */
+    private fun applyLetterGeometricAdjustments(
+        norm: NormalizedSingleStroke,
+        bestByLabel: HashMap<String, Double>
+    ) {
+        val pts = norm.points
+        if (pts.size < 8) return
+
+        var qTL = 0
+        var qTR = 0
+        var qBL = 0
+        var qBR = 0
+        var maxYOnRight = -1.0
+        for (p in pts) {
+            if (p.x < -0.05 && p.y < -0.05) qTL++
+            else if (p.x > 0.05 && p.y < -0.05) qTR++
+            else if (p.x < -0.05 && p.y > 0.05) qBL++
+            else if (p.x > 0.05 && p.y > 0.05) qBR++
+
+            if (p.x > 0.12 && p.y > maxYOnRight) {
+                maxYOnRight = p.y
+            }
+        }
+
+        val first = pts.first()
+        val last = pts.last()
+
+        fun adjust(label: String, delta: Double) {
+            val cur = bestByLabel[label] ?: return
+            bestByLabel[label] = (cur + delta).coerceAtLeast(0.0)
+        }
+
+        // 1. O vs P: closed 4-quadrant loop vs upper-half loop with empty bottom-right
+        val isBottomUpLeftStem = first.x < -0.15 && first.y > 0.20 && norm.startDir.y < -0.65
+        if (norm.closure < 0.30 && qTL >= 2 && qTR >= 2 && qBL >= 2 && qBR >= 3 && maxYOnRight > 0.18) {
+            if (!isBottomUpLeftStem) {
+                adjust("O", -0.06)
+            }
+            adjust("P", +0.14)
+        } else if (qBR <= 1 && maxYOnRight < 0.16 && qTR >= 3 && last.y in -0.25..0.30) {
+            adjust("P", -0.06)
+            adjust("O", +0.14)
+            adjust("D", +0.08)
+        }
+
+        // 2. B vs D: top-down start penalizes D (D starts bottom-up); double-hump waist favors B
+        if (norm.startDir.y > 0.30) {
+            adjust("D", +0.10)
+        }
+
+        var upperPeakIdx = -1
+        var upperPeakX = -1.0
+        var lowerPeakIdx = -1
+        var lowerPeakX = -1.0
+        val searchStart = pts.size / 4
+        for (i in searchStart until pts.size) {
+            val p = pts[i]
+            if (p.y in -0.45..-0.05 && p.x > upperPeakX) {
+                upperPeakX = p.x
+                upperPeakIdx = i
+            }
+            if (p.y in 0.05..0.45 && p.x > lowerPeakX) {
+                lowerPeakX = p.x
+                lowerPeakIdx = i
+            }
+        }
+        if (upperPeakIdx >= 0 && lowerPeakIdx > upperPeakIdx + 2 && upperPeakX > 0.15 && lowerPeakX > 0.15) {
+            var minMidX = Double.POSITIVE_INFINITY
+            for (i in (upperPeakIdx + 1) until lowerPeakIdx) {
+                if (pts[i].x < minMidX) minMidX = pts[i].x
+            }
+            val waistDepth = minOf(upperPeakX, lowerPeakX) - minMidX
+            if (waistDepth >= 0.12) {
+                adjust("B", -0.07)
+                adjust("D", +0.10)
+            }
+        }
     }
 
     private fun simpleResult(type: ResultType, label: String, score: Double): RecognitionResult {

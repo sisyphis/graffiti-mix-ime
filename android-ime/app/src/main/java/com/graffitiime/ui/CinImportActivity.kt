@@ -9,6 +9,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.graffitiime.engine.BoshiamyDatabase
 import com.graffitiime.engine.CinParser
 import java.util.concurrent.Executors
@@ -32,10 +35,23 @@ class CinImportActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0D1117"))
             setPadding(dp(18), dp(24), dp(18), dp(24))
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left + dp(18), bars.top + dp(18), bars.right + dp(18), bars.bottom + dp(24))
+            insets
         }
 
         root.addView(TextView(this).apply {
@@ -105,6 +121,7 @@ class CinImportActivity : AppCompatActivity() {
         })
 
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
         refreshStatus()
     }
 

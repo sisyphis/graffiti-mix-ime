@@ -2,12 +2,16 @@ package com.graffitiime.ime
 
 import com.graffitiime.engine.*
 
-enum class InputMode {
-    ENGLISH,
-    NUMBER,
-    BOSHIAMY,
-    BOPOMOFO,
-    SYMBOL
+enum class InputMode(val shortLabel: String, val displayName: String) {
+    ENGLISH("英", "英文 Graffiti"),
+    NUMBER("數", "數字 Graffiti"),
+    BOSHIAMY("蝦", "嘸蝦米"),
+    BOPOMOFO("注", "注音手寫"),
+    PINYIN("拼", "漢語拼音"),
+    SYMBOL("符", "符號表");
+
+    fun isChineseMode(): Boolean =
+        this == BOSHIAMY || this == BOPOMOFO || this == PINYIN
 }
 
 data class CandidateItem(
@@ -33,7 +37,8 @@ class ImeStateController(
     val graffitiRecognizer: GraffitiRecognizer,
     val bopomofoRecognizer: BopomofoRecognizer,
     val boshiamyEngine: BoshiamyEngine,
-    val bopomofoComposer: BopomofoComposer
+    val bopomofoComposer: BopomofoComposer,
+    val pinyinComposer: PinyinComposer? = null
 ) {
     var mode: InputMode = InputMode.ENGLISH
         private set
@@ -46,8 +51,16 @@ class ImeStateController(
     var symbolLock: Boolean = false
     var unistrokeOnlyBopomofo: Boolean = false
 
+    private var chineseQuoteOpen: Boolean = false
     private var lastDisambigCandidates: MutableList<String> = mutableListOf()
     private var lastStrokeMode: InputMode? = null
+
+    fun hasComposingBuffer(): Boolean = when (mode) {
+        InputMode.BOSHIAMY -> boshiamyEngine.buffer.isNotEmpty()
+        InputMode.BOPOMOFO -> bopomofoComposer.hasBuffer()
+        InputMode.PINYIN -> pinyinComposer?.hasBuffer() == true
+        else -> false
+    }
 
     fun setMode(newMode: InputMode): ImeActionOutcome {
         if (newMode != InputMode.SYMBOL) {
@@ -69,6 +82,34 @@ class ImeStateController(
         return buildOutcome()
     }
 
+    private fun mapPunctuationForCurrentMode(rawPunct: String): String {
+        if (!mode.isChineseMode()) return rawPunct
+        return when (rawPunct) {
+            "." -> "。"
+            "," -> "，"
+            "?" -> "？"
+            "!" -> "！"
+            ":" -> "："
+            ";" -> "；"
+            "(" -> "（"
+            ")" -> "）"
+            "/" -> "、"
+            "'" -> "’"
+            "\"" -> {
+                chineseQuoteOpen = !chineseQuoteOpen
+                if (chineseQuoteOpen) "「" else "」"
+            }
+            "-" -> "—"
+            "\\" -> "＼"
+            "@" -> "＠"
+            "$" -> "＄"
+            "+" -> "＋"
+            "=" -> "＝"
+            "*" -> "＊"
+            else -> rawPunct
+        }
+    }
+
     fun handleGraffitiStroke(rawPoints: List<Pt>): ImeActionOutcome {
         val effectiveMode = if (punctShift) {
             GraffitiMode.PUNCTUATION
@@ -76,6 +117,7 @@ class ImeStateController(
             when (mode) {
                 InputMode.NUMBER -> GraffitiMode.NUMBER
                 InputMode.BOSHIAMY -> GraffitiMode.BOSHIAMY
+                InputMode.PINYIN -> GraffitiMode.PINYIN
                 else -> GraffitiMode.ENGLISH
             }
         }
@@ -84,7 +126,7 @@ class ImeStateController(
 
         if (res.type == ResultType.TAP && res.label == "PUNCT") {
             punctShift = true
-            return buildOutcome(recognizedLabel = ".")
+            return buildOutcome(recognizedLabel = if (mode.isChineseMode()) "。" else ".")
         }
 
         val wasPunct = punctShift
@@ -97,7 +139,8 @@ class ImeStateController(
         if (wasPunct) {
             val flushed = flushPendingBuffers()
             lastDisambigCandidates.clear()
-            return buildOutcome(commitText = (flushed ?: "") + res.label, recognizedLabel = res.label)
+            val mapped = mapPunctuationForCurrentMode(res.label)
+            return buildOutcome(commitText = (flushed ?: "") + mapped, recognizedLabel = mapped)
         }
 
         return when (mode) {
@@ -110,6 +153,17 @@ class ImeStateController(
                     res.topCandidates.take(3).map { it.label.lowercase() }.toMutableList()
                 }
                 buildOutcome(commitText = committed, recognizedLabel = res.label.lowercase())
+            }
+            InputMode.PINYIN -> {
+                val py = pinyinComposer
+                if (py != null) {
+                    py.appendChar(res.label)
+                    lastStrokeMode = InputMode.PINYIN
+                    lastDisambigCandidates = res.topCandidates.take(3).map { it.label.lowercase() }.toMutableList()
+                    buildOutcome(recognizedLabel = res.label.lowercase())
+                } else {
+                    buildOutcome()
+                }
             }
             InputMode.ENGLISH -> {
                 val upper = shiftState > 0
@@ -180,6 +234,7 @@ class ImeStateController(
         val committed = when (mode) {
             InputMode.BOSHIAMY -> boshiamyEngine.commitCandidate(index)
             InputMode.BOPOMOFO -> bopomofoComposer.commitCandidate(index)
+            InputMode.PINYIN -> pinyinComposer?.commitCandidate(index)
             else -> null
         }
         lastDisambigCandidates.clear()
@@ -201,6 +256,10 @@ class ImeStateController(
                 val committed = boshiamyEngine.appendChar(newLabel)
                 buildOutcome(commitText = committed, recognizedLabel = newLabel)
             }
+            InputMode.PINYIN -> {
+                pinyinComposer?.replaceLastChar(newLabel)
+                buildOutcome(recognizedLabel = newLabel)
+            }
             InputMode.ENGLISH, InputMode.NUMBER -> {
                 buildOutcome(commitText = newLabel, deleteLastChar = true, recognizedLabel = newLabel)
             }
@@ -217,6 +276,9 @@ class ImeStateController(
                 } else if (mode == InputMode.BOPOMOFO && bopomofoComposer.backspace()) {
                     lastDisambigCandidates.clear()
                     buildOutcome()
+                } else if (mode == InputMode.PINYIN && pinyinComposer?.backspace() == true) {
+                    lastDisambigCandidates.clear()
+                    buildOutcome()
                 } else {
                     lastDisambigCandidates.clear()
                     buildOutcome(deleteLastChar = true)
@@ -231,6 +293,10 @@ class ImeStateController(
                     val sp = bopomofoComposer.handleSpace()
                     lastDisambigCandidates.clear()
                     buildOutcome(commitText = sp.committed)
+                } else if (mode == InputMode.PINYIN && pinyinComposer?.hasBuffer() == true) {
+                    val committed = pinyinComposer.commitTop()
+                    lastDisambigCandidates.clear()
+                    buildOutcome(commitText = committed)
                 } else {
                     buildOutcome(commitText = " ")
                 }
@@ -250,6 +316,10 @@ class ImeStateController(
                     }
                     lastDisambigCandidates.clear()
                     buildOutcome(commitText = text)
+                } else if (mode == InputMode.PINYIN && pinyinComposer?.hasBuffer() == true) {
+                    val raw = pinyinComposer.commitRaw()
+                    lastDisambigCandidates.clear()
+                    buildOutcome(commitText = raw)
                 } else {
                     buildOutcome(sendEnterKey = true)
                 }
@@ -267,6 +337,11 @@ class ImeStateController(
                 bopomofoComposer.clear()
                 t
             } else null
+            InputMode.PINYIN -> if (pinyinComposer?.hasBuffer() == true) {
+                val t = pinyinComposer.commitTop()
+                pinyinComposer.clear()
+                t
+            } else null
             else -> null
         }
     }
@@ -274,6 +349,7 @@ class ImeStateController(
     fun resetComposing() {
         boshiamyEngine.clear()
         bopomofoComposer.clear()
+        pinyinComposer?.clear()
         lastDisambigCandidates.clear()
         punctShift = false
     }
@@ -287,6 +363,7 @@ class ImeStateController(
         val composing = when (mode) {
             InputMode.BOSHIAMY -> boshiamyEngine.buffer
             InputMode.BOPOMOFO -> bopomofoComposer.displayString()
+            InputMode.PINYIN -> pinyinComposer?.displayString().orEmpty()
             else -> ""
         }
         val candidates = when (mode) {
@@ -299,6 +376,9 @@ class ImeStateController(
             }
             InputMode.BOPOMOFO -> bopomofoComposer.getCandidates().mapIndexed { idx, c ->
                 CandidateItem(text = c.text, sub = c.previewTone, index = idx)
+            }
+            InputMode.PINYIN -> pinyinComposer?.getCandidates().orEmpty().mapIndexed { idx, c ->
+                CandidateItem(text = c.text, sub = c.previewPinyin, index = idx)
             }
             else -> emptyList()
         }

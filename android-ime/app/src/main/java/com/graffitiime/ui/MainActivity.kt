@@ -14,9 +14,14 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.graffitiime.engine.BoshiamyDatabase
 import com.graffitiime.ime.ImePrefs
+import com.graffitiime.ime.InputMode
 
 /**
  * Main Setup Wizard, Settings & Testing Playground Activity for GraffitiMix IME.
@@ -24,19 +29,35 @@ import com.graffitiime.ime.ImePrefs
 class MainActivity : AppCompatActivity() {
 
     private lateinit var cinStatusText: TextView
+    private lateinit var learnedPhraseStatusText: TextView
+    private lateinit var modeOrderContainer: LinearLayout
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Int): Int = (v * density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#0D1117"))
+            clipToPadding = false
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(24), dp(18), dp(28))
+            setPadding(dp(18), dp(20), dp(18), dp(28))
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
         // Header
@@ -47,7 +68,7 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
         })
         root.addView(TextView(this).apply {
-            text = "Palm OS Graffiti 1 • 嘸蝦米 • 混合式手寫注音 • 符號表鍵盤"
+            text = "Palm OS Graffiti 1 • 嘸蝦米連打 • 手寫注音 • 漢語拼音 • 符號表"
             textSize = 13f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, dp(4), 0, dp(16))
@@ -63,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             imm.showInputMethodPicker()
         })
         setupCard.addView(EditText(this).apply {
-            hint = "步驟三：點此試寫（英/數/嘸蝦米/注音/符號）..."
+            hint = "步驟三：點此試寫（英/數/蝦/注/拼/符）..."
             setHintTextColor(Color.parseColor("#6E7681"))
             setTextColor(Color.parseColor("#E6EDF3"))
             minLines = 3
@@ -93,9 +114,68 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(toolsCard)
 
-        // Card 3: Handwriting Preferences
+        // Card 3: Input Mode Order & Visibility
+        val modeCard = makeCard("3. 輸入法排列順序與顯示")
+        modeCard.addView(TextView(this).apply {
+            text = "可自由調整鍵盤上方 [英/數/蝦/注/拼/符] 的順序與顯示狀態；排在最前面的啟用輸入法即為預設模式。"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        modeOrderContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        modeCard.addView(modeOrderContainer, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+        renderModeOrderList()
+
+        val rememberSwitch = Switch(this).apply {
+            text = "開啟鍵盤時記住上次使用的輸入法"
+            setTextColor(Color.parseColor("#E6EDF3"))
+            isChecked = ImePrefs.rememberLastMode(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                ImePrefs.setRememberLastMode(this@MainActivity, checked)
+            }
+        }
+        modeCard.addView(rememberSwitch, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) })
+
+        modeCard.addView(Button(this).apply {
+            text = "還原預設排列順序"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            background = roundedBg("#1F2630", "#334155")
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                ImePrefs.setModeOrder(this@MainActivity, ImePrefs.DEFAULT_MODE_ORDER)
+                ImePrefs.setEnabledModes(this@MainActivity, ImePrefs.DEFAULT_MODE_ORDER.toSet())
+                renderModeOrderList()
+            }
+        })
+        root.addView(modeCard)
+
+        // Card 4: Handwriting & Dictionary Preferences
         val prefs = ImePrefs.get(this)
-        val prefCard = makeCard("3. 手寫辨識參數設定")
+        val prefCard = makeCard("4. 手寫辨識與詞庫設定")
+
+        val boshiamyContSwitch = Switch(this).apply {
+            text = "嘸蝦米連續輸入（免空白自動斷詞＋常用詞）"
+            setTextColor(Color.parseColor("#E6EDF3"))
+            isChecked = ImePrefs.boshiamyContinuous(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                ImePrefs.setBoshiamyContinuous(this@MainActivity, checked)
+            }
+        }
+        prefCard.addView(boshiamyContSwitch, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) })
 
         val currentTimeout = ImePrefs.bopomofoTimeoutMs(this).toInt()
         val timeoutLabel = TextView(this).apply {
@@ -137,34 +217,153 @@ class MainActivity : AppCompatActivity() {
         ).apply { bottomMargin = dp(8) })
 
         val hapticSwitch = Switch(this).apply {
-            text = "手寫完成震動回饋"
+            text = "手寫完成與按鍵震動回饋"
             setTextColor(Color.parseColor("#E6EDF3"))
             isChecked = ImePrefs.hapticEnabled(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean(ImePrefs.KEY_HAPTIC_ENABLED, checked).apply()
             }
         }
-        prefCard.addView(hapticSwitch)
+        prefCard.addView(hapticSwitch, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(12) })
+
+        learnedPhraseStatusText = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, dp(6))
+        }
+        prefCard.addView(learnedPhraseStatusText)
+
+        prefCard.addView(Button(this).apply {
+            text = "清除個人慣用詞學習紀錄"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.parseColor("#FCA5A5"))
+            background = roundedBg("#1F2630", "#7F1D1D")
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                val db = BoshiamyDatabase(this@MainActivity)
+                db.clearUserPhrases()
+                db.close()
+                refreshDbStatus()
+                Toast.makeText(this@MainActivity, "已清除個人慣用詞紀錄", Toast.LENGTH_SHORT).show()
+            }
+        })
+
         root.addView(prefCard)
 
         scroll.addView(root)
         setContentView(scroll)
+        ViewCompat.requestApplyInsets(scroll)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshCinStatus()
+        refreshDbStatus()
+        renderModeOrderList()
     }
 
-    private fun refreshCinStatus() {
+    private fun renderModeOrderList() {
+        val order = ImePrefs.modeOrder(this).toMutableList()
+        val enabled = ImePrefs.enabledModes(this).toMutableSet()
+        modeOrderContainer.removeAllViews()
+
+        for ((index, mode) in order.withIndex()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg("#0F141B", "#263040")
+                setPadding(dp(10), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            }
+
+            val badge = TextView(this).apply {
+                text = mode.shortLabel
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = roundedBg("#0284C7", "#38BDF8")
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+            }
+            row.addView(badge, LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginEnd = dp(10) })
+
+            val label = TextView(this).apply {
+                text = mode.displayName
+                textSize = 14f
+                setTextColor(if (mode in enabled) Color.parseColor("#E6EDF3") else Color.parseColor("#64748B"))
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+            val upBtn = makeSmallOrderBtn("▲", enabled = index > 0) {
+                val moved = order.removeAt(index)
+                order.add(index - 1, moved)
+                ImePrefs.setModeOrder(this, order)
+                renderModeOrderList()
+            }
+            row.addView(upBtn, LinearLayout.LayoutParams(dp(36), dp(32)).apply { marginEnd = dp(4) })
+
+            val downBtn = makeSmallOrderBtn("▼", enabled = index < order.lastIndex) {
+                val moved = order.removeAt(index)
+                order.add(index + 1, moved)
+                ImePrefs.setModeOrder(this, order)
+                renderModeOrderList()
+            }
+            row.addView(downBtn, LinearLayout.LayoutParams(dp(36), dp(32)).apply { marginEnd = dp(6) })
+
+            val toggle = Switch(this).apply {
+                isChecked = mode in enabled
+                setOnCheckedChangeListener { btn, isChecked ->
+                    val cur = ImePrefs.enabledModes(this@MainActivity).toMutableSet()
+                    if (isChecked) {
+                        cur.add(mode)
+                    } else {
+                        cur.remove(mode)
+                        if (cur.none { it != InputMode.SYMBOL }) {
+                            btn.isChecked = true
+                            Toast.makeText(this@MainActivity, "至少需保留一種輸入模式", Toast.LENGTH_SHORT).show()
+                            return@setOnCheckedChangeListener
+                        }
+                    }
+                    ImePrefs.setEnabledModes(this@MainActivity, cur)
+                    label.setTextColor(if (isChecked) Color.parseColor("#E6EDF3") else Color.parseColor("#64748B"))
+                }
+            }
+            row.addView(toggle)
+
+            modeOrderContainer.addView(row)
+        }
+    }
+
+    private fun makeSmallOrderBtn(symbol: String, enabled: Boolean, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = symbol
+            textSize = 12f
+            isEnabled = enabled
+            setTextColor(if (enabled) Color.WHITE else Color.parseColor("#475569"))
+            background = roundedBg(if (enabled) "#1F2630" else "#121720", if (enabled) "#38BDF8" else "#1E293B")
+            minimumWidth = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun refreshDbStatus() {
         val db = BoshiamyDatabase(this)
-        val text = if (db.hasCustomTable()) {
+        val cinText = if (db.hasCustomTable()) {
             "目前使用自訂字根表：${db.cname}（共 ${db.entryCount} 筆字根）"
         } else {
             "目前使用內建測試範例表（請匯入合法持有的 liu.cin / boshiamy.cin）"
         }
+        val learnedCount = db.userPhraseCount()
         db.close()
-        cinStatusText.text = text
+        cinStatusText.text = cinText
+        learnedPhraseStatusText.text = "個人慣用詞學習紀錄：共 $learnedCount 筆（自動優先推薦常用字詞）"
     }
 
     private fun makeCard(title: String): LinearLayout {

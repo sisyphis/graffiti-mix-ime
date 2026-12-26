@@ -207,4 +207,158 @@ class GraffitiMixEngineTest {
         val rCommit = ctrl.handleCommand("SPACE")
         assertEquals("匕", rCommit.commitText)
     }
+
+    private fun arcPoints(cx: Double, cy: Double, rx: Double, ry: Double, startDeg: Double, endDeg: Double, steps: Int = 26): List<Pt> {
+        return (0..steps).map { i ->
+            val rad = Math.toRadians(startDeg + (endDeg - startDeg) * i / steps)
+            Pt(cx + rx * kotlin.math.cos(rad), cy + ry * kotlin.math.sin(rad))
+        }
+    }
+
+    @Test
+    fun testDisambiguateBvsDAndOvsP() {
+        val rng = Random(2026L)
+
+        // B & D across trials should not confuse each other
+        val bGuide = graffitiRec.letterGuides.first { it.label == "B" }
+        val dGuide = graffitiRec.letterGuides.first { it.label == "D" }
+        val pGuide = graffitiRec.letterGuides.first { it.label == "P" }
+
+        for (trial in 0 until 5) {
+            val bRes = graffitiRec.recognize(jitter(bGuide.primaryStroke, rng, 2.0, 2.0), GraffitiMode.ENGLISH)
+            assertEquals("B trial $trial misrecognized as ${bRes?.label}", "B", bRes?.label)
+
+            val dRes = graffitiRec.recognize(jitter(dGuide.primaryStroke, rng, 2.0, 2.0), GraffitiMode.ENGLISH)
+            assertEquals("D trial $trial misrecognized as ${dRes?.label}", "D", dRes?.label)
+
+            val pRes = graffitiRec.recognize(jitter(pGuide.primaryStroke, rng, 2.0, 2.0), GraffitiMode.ENGLISH)
+            assertEquals("P trial $trial misrecognized as ${pRes?.label}", "P", pRes?.label)
+        }
+
+        // O starting at 10, 12, and 2 o'clock both CCW and CW should all recognize as O (not P)
+        val oAngles = listOf(
+            -90.0 to -450.0,
+            -90.0 to 270.0,
+            -150.0 to -510.0,
+            -150.0 to 210.0,
+            -30.0 to -390.0,
+            -30.0 to 330.0
+        )
+        for ((sDeg, eDeg) in oAngles) {
+            val pts = arcPoints(120.0, 120.0, 68.0, 76.0, sDeg, eDeg)
+            val res = graffitiRec.recognize(pts, GraffitiMode.ENGLISH)
+            assertEquals("O ($sDeg->$eDeg) misrecognized as ${res?.label}", "O", res?.label)
+        }
+    }
+
+    @Test
+    fun testChineseModesOutputFullWidthPunctuation() {
+        val lexicon = PhraseLexicon(dictJson)
+        val pinyin = PinyinComposer(dictJson, lexicon)
+        val ctrl = ImeStateController(graffitiRec, bopomofoRec, boshiamyEngine, bopomofoComposer, pinyin)
+
+        // English -> half-width
+        ctrl.setMode(InputMode.ENGLISH)
+        ctrl.togglePunctShift()
+        assertEquals(".", ctrl.handleGraffitiStroke(listOf(Pt(80.0, 80.0), Pt(81.0, 81.0))).commitText)
+        ctrl.togglePunctShift()
+        assertEquals("!", ctrl.handleGraffitiStroke(listOf(Pt(100.0, 20.0), Pt(100.0, 180.0))).commitText)
+
+        // Boshiamy / Bopomofo / Pinyin -> full-width
+        for (zhMode in listOf(InputMode.BOSHIAMY, InputMode.BOPOMOFO, InputMode.PINYIN)) {
+            ctrl.setMode(zhMode)
+            ctrl.togglePunctShift()
+            assertEquals("Mode $zhMode period", "。", ctrl.handleGraffitiStroke(listOf(Pt(80.0, 80.0), Pt(81.0, 81.0))).commitText)
+            ctrl.togglePunctShift()
+            assertEquals("Mode $zhMode exclaim", "！", ctrl.handleGraffitiStroke(listOf(Pt(100.0, 20.0), Pt(100.0, 180.0))).commitText)
+            ctrl.togglePunctShift()
+            assertEquals("Mode $zhMode comma", "，", ctrl.handleGraffitiStroke(listOf(Pt(140.0, 40.0), Pt(80.0, 160.0))).commitText)
+            ctrl.togglePunctShift()
+            assertEquals("Mode $zhMode dunhao", "、", ctrl.handleGraffitiStroke(listOf(Pt(40.0, 160.0), Pt(160.0, 40.0))).commitText)
+            ctrl.togglePunctShift()
+            assertEquals("Mode $zhMode dash", "—", ctrl.handleGraffitiStroke(listOf(Pt(40.0, 100.0), Pt(180.0, 100.0))).commitText)
+        }
+    }
+
+    @Test
+    fun testPinyinComposerContinuousAndSingle() {
+        val lexicon = PhraseLexicon(dictJson)
+        val py = PinyinComposer(dictJson, lexicon)
+
+        for (c in "nihao") py.appendChar(c.toString())
+        assertEquals("ni hao", py.displayString())
+        assertEquals("你好", py.getCandidates().first().text)
+        assertEquals("你好", py.commitTop())
+        assertFalse(py.hasBuffer())
+
+        for (c in "shurufa") py.appendChar(c.toString())
+        assertEquals("shu ru fa", py.displayString())
+        assertEquals("輸入法", py.getCandidates().first().text)
+        py.clear()
+
+        // ü -> v
+        for (c in "nv") py.appendChar(c.toString())
+        assertTrue(py.getCandidates().any { it.text == "女" })
+        py.clear()
+
+        for (c in "lv") py.appendChar(c.toString())
+        assertTrue(py.getCandidates().any { it.text == "綠" || it.text == "旅" })
+        py.clear()
+
+        // Partial commit: pick "你" from "nihao" leaves "hao"
+        for (c in "nihao") py.appendChar(c.toString())
+        val niIdx = py.getCandidates().indexOfFirst { it.text == "你" }
+        assertTrue("Expected '你' in candidates", niIdx >= 0)
+        assertEquals("你", py.commitCandidate(niIdx))
+        assertEquals("hao", py.buffer)
+        assertEquals("hao", py.commitRaw())
+        assertFalse(py.hasBuffer())
+    }
+
+    @Test
+    fun testBoshiamyContinuousInputAndUserPhraseLearning() {
+        val sampleCin = """
+            %ename testliu
+            %cname 測試連打表
+            %chardef begin
+            rfnc 夢
+            tmh 想
+            ci 中
+            d 的
+            cid 某
+            caur 輸
+            bp 入
+            wyu 法
+            ab 阿
+            cd 貓
+            %chardef end
+        """.trimIndent()
+
+        val lexicon = PhraseLexicon(dictJson)
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(sampleCin)), lexicon).apply {
+            continuousMode = true
+        }
+
+        // User's exact continuous example: rfnctmhcidcaurbpwyu -> 夢想中的輸入法
+        for (c in "rfnctmhcidcaurbpwyu") {
+            assertNull(engine.appendChar(c.toString()))
+        }
+        val cands = engine.getCandidates()
+        assertTrue("Expected candidates for continuous Boshiamy", cands.isNotEmpty())
+        assertEquals("夢想中的輸入法", cands[0].text)
+
+        // Partial prefix pick: commit "夢想" leaves "cidcaurbpwyu"
+        val dreamIdx = cands.indexOfFirst { it.text == "夢想" }
+        assertTrue("Expected prefix phrase '夢想' in candidates", dreamIdx >= 0)
+        assertEquals("夢想", engine.commitCandidate(dreamIdx))
+        assertEquals("cidcaurbpwyu", engine.buffer)
+        assertEquals("中的輸入法", engine.commitTop())
+        assertEquals("", engine.buffer)
+
+        // User phrase learning promotes custom personal phrase
+        lexicon.recordUsage("阿貓")
+        lexicon.recordUsage("阿貓")
+        for (c in "abcd") engine.appendChar(c.toString())
+        assertEquals("阿貓", engine.getCandidates().first().text)
+    }
 }

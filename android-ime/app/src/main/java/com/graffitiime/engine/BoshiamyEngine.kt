@@ -15,7 +15,8 @@ data class ParsedCin(
 data class BoshiamyCandidate(
     val text: String,
     val code: String,
-    val exact: Boolean
+    val exact: Boolean,
+    val consumeLength: Int = code.length
 )
 
 interface BoshiamyStore {
@@ -100,18 +101,40 @@ class InMemoryBoshiamyStore(parsed: ParsedCin) : BoshiamyStore {
 
 /**
  * Boshiamy (嘸蝦米) radical buffer & lookup engine.
+ * Supports both classic single-character mode (with 'v' 2nd-candidate shortcut)
+ * and continuous multi-word auto-segmentation powered by Viterbi beam search + PhraseLexicon.
  */
-class BoshiamyEngine(private var store: BoshiamyStore) {
+class BoshiamyEngine(
+    private var store: BoshiamyStore,
+    private val lexicon: PhraseLexicon? = null
+) {
+    companion object {
+        private const val MAX_SINGLE_LEN = 5
+        private const val MAX_CONTINUOUS_LEN = 32
+        private const val BEAM_WIDTH = 16
+    }
+
+    var continuousMode: Boolean = false
+    var onPhraseCommitted: ((String) -> Unit)? = null
 
     var buffer: String = ""
         private set
+
+    private val exactCache = HashMap<String, List<String>>()
 
     val tableName: String get() = store.cname
     val entryCount: Int get() = store.entryCount
 
     fun setStore(newStore: BoshiamyStore) {
-        store = newStore
-        buffer = ""
+        if (store !== newStore) {
+            store = newStore
+            exactCache.clear()
+            buffer = ""
+        }
+    }
+
+    fun invalidateCache() {
+        exactCache.clear()
     }
 
     fun clear() {
@@ -126,23 +149,30 @@ class BoshiamyEngine(private var store: BoshiamyStore) {
         return false
     }
 
+    private fun getExactCached(code: String): List<String> {
+        return exactCache.getOrPut(code) { store.getExact(code) }
+    }
+
     /**
      * Append a lowercase radical letter a-z.
-     * Supports classic Boshiamy 'v' second-candidate selection when buffer+'v' is not a valid radical.
+     * In classic mode (continuousMode == false), supports 'v' second-candidate selection
+     * when buffer+'v' is not a valid radical.
      * Returns committed text if auto-selected, else null.
      */
     fun appendChar(ch: String): String? {
         val lower = ch.lowercase()
-        if (lower == "v" && buffer.isNotEmpty()) {
+        if (!continuousMode && lower == "v" && buffer.isNotEmpty()) {
             val withV = buffer + "v"
-            val exactNow = store.getExact(buffer)
-            if (exactNow.size >= 2 && store.getExact(withV).isEmpty() && !store.hasPrefix(withV)) {
+            val exactNow = getExactCached(buffer)
+            if (exactNow.size >= 2 && getExactCached(withV).isEmpty() && !store.hasPrefix(withV)) {
                 val chosen = exactNow[1]
                 buffer = ""
+                recordCommitted(chosen)
                 return chosen
             }
         }
-        if (buffer.length < 5) {
+        val maxLen = if (continuousMode) MAX_CONTINUOUS_LEN else MAX_SINGLE_LEN
+        if (buffer.length < maxLen) {
             buffer += lower
         }
         return null
@@ -151,38 +181,241 @@ class BoshiamyEngine(private var store: BoshiamyStore) {
     fun commitTop(): String? {
         if (buffer.isEmpty()) return null
         val cands = getCandidates()
-        val chosen = if (cands.isNotEmpty()) cands[0].text else buffer
-        buffer = ""
-        return chosen
+        if (cands.isEmpty()) {
+            val raw = buffer
+            buffer = ""
+            return raw
+        }
+        return commitCandidate(0)
     }
 
     fun commitCandidate(index: Int): String? {
         val cands = getCandidates()
         if (index !in cands.indices) return null
-        val chosen = cands[index].text
-        buffer = ""
-        return chosen
+        val chosen = cands[index]
+        val consume = chosen.consumeLength.coerceIn(0, buffer.length)
+        buffer = if (consume >= buffer.length) "" else buffer.substring(consume)
+        recordCommitted(chosen.text)
+        return chosen.text
+    }
+
+    private fun recordCommitted(text: String) {
+        if (text.isEmpty()) return
+        if (text.length <= 6) {
+            lexicon?.recordUsage(text)
+            onPhraseCommitted?.invoke(text)
+        } else {
+            // Also learn known 2-4 char chunks inside longer committed sentences
+            lexicon?.let { lex ->
+                var i = 0
+                while (i < text.length) {
+                    var matched = false
+                    for (len in minOf(4, text.length - i) downTo 2) {
+                        val sub = text.substring(i, i + len)
+                        if (lex.isKnownPhrase(sub)) {
+                            lex.recordUsage(sub)
+                            onPhraseCommitted?.invoke(sub)
+                            i += len
+                            matched = true
+                            break
+                        }
+                    }
+                    if (!matched) i++
+                }
+            }
+        }
+    }
+
+    private data class BeamHyp(
+        val text: String,
+        val score: Double,
+        val matchedPhrase: Boolean
+    )
+
+    private fun runBeamSegmentation(buf: String): Array<List<BeamHyp>> {
+        val n = buf.length
+        val dp = Array<List<BeamHyp>>(n + 1) { emptyList() }
+        dp[0] = listOf(BeamHyp("", 0.0, false))
+
+        for (pos in 0 until n) {
+            val prevHyps = dp[pos]
+            if (prevHyps.isEmpty()) continue
+            val maxCodeLen = minOf(MAX_SINGLE_LEN, n - pos)
+
+            for (codeLen in 1..maxCodeLen) {
+                val code = buf.substring(pos, pos + codeLen)
+                val words = getExactCached(code)
+                if (words.isEmpty()) continue
+
+                val nextPos = pos + codeLen
+                val bucket = HashMap<String, BeamHyp>()
+                for (existing in dp[nextPos]) {
+                    bucket[existing.text] = existing
+                }
+
+                for (hyp in prevHyps) {
+                    val wordLimit = minOf(words.size, 12)
+                    for (idx in 0 until wordLimit) {
+                        val w = words[idx]
+                        val newText = hyp.text + w
+                        var bestPhraseBonus = 0.0
+                        if (lexicon != null && newText.length >= 2) {
+                            val maxP = minOf(4, newText.length)
+                            for (pLen in 2..maxP) {
+                                val suf = newText.substring(newText.length - pLen)
+                                val b = lexicon.getPhraseBonus(suf)
+                                if (b > bestPhraseBonus) bestPhraseBonus = b
+                            }
+                        }
+                        // Only expand deeper candidates (idx >= 4) if they actually complete a phrase
+                        if (idx >= 4 && bestPhraseBonus <= 0.0) continue
+
+                        val charScore = (lexicon?.getCharScore(w) ?: 0.0) * 0.7
+                        val stepScore = codeLen * 0.45 - idx * 0.55 + charScore + bestPhraseBonus
+                        val totalScore = hyp.score + stepScore
+                        val cand = BeamHyp(
+                            text = newText,
+                            score = totalScore,
+                            matchedPhrase = hyp.matchedPhrase || bestPhraseBonus > 0.0
+                        )
+                        val old = bucket[newText]
+                        if (old == null || cand.score > old.score) {
+                            bucket[newText] = cand
+                        }
+                    }
+                }
+
+                dp[nextPos] = bucket.values
+                    .sortedByDescending { it.score }
+                    .take(BEAM_WIDTH)
+            }
+        }
+        return dp
     }
 
     fun getCandidates(limit: Int = 16): List<BoshiamyCandidate> {
         if (buffer.isEmpty()) return emptyList()
+        if (!continuousMode) {
+            return getClassicCandidates(limit)
+        }
+        return getContinuousCandidates(limit)
+    }
+
+    private fun getClassicCandidates(limit: Int): List<BoshiamyCandidate> {
         val results = ArrayList<BoshiamyCandidate>(limit)
         val seen = HashSet<String>()
 
-        for (w in store.getExact(buffer)) {
+        for (w in getExactCached(buffer)) {
             if (seen.add(w)) {
-                results.add(BoshiamyCandidate(w, buffer, exact = true))
+                results.add(BoshiamyCandidate(w, buffer, exact = true, consumeLength = buffer.length))
             }
         }
 
         if (results.size < limit) {
             for ((k, w) in store.getByPrefix(buffer, limit - results.size + 4)) {
                 if (seen.add(w)) {
-                    results.add(BoshiamyCandidate(w, k, exact = false))
+                    results.add(BoshiamyCandidate(w, k, exact = false, consumeLength = buffer.length))
                     if (results.size >= limit) break
                 }
             }
         }
+        return results
+    }
+
+    private fun getContinuousCandidates(limit: Int): List<BoshiamyCandidate> {
+        val results = ArrayList<BoshiamyCandidate>(limit)
+        val seen = HashSet<String>()
+        val n = buffer.length
+
+        val directExact = if (n <= MAX_SINGLE_LEN) getExactCached(buffer) else emptyList()
+        val dp = runBeamSegmentation(buffer)
+        val fullHyps = dp[n]
+
+        // 1. If buffer itself has direct exact single-char match(es):
+        if (directExact.isNotEmpty()) {
+            // Promote strong multi-char phrase matches (e.g. "cid" -> "中的") ahead when phrase matched
+            for (h in fullHyps) {
+                if (h.text.length >= 2 && h.matchedPhrase && seen.add(h.text)) {
+                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
+                    if (results.size >= 2) break
+                }
+            }
+            // Add direct exact single-char matches
+            for (w in directExact) {
+                if (seen.add(w)) {
+                    results.add(BoshiamyCandidate(w, buffer, exact = true, consumeLength = n))
+                    if (results.size >= limit) return results
+                }
+            }
+        }
+
+        // 2. Full-buffer continuous segmentations (top 4)
+        var addedFull = 0
+        for (h in fullHyps) {
+            if (seen.add(h.text)) {
+                results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
+                addedFull++
+                if (results.size >= limit) return results
+                if (addedFull >= 4) break
+            }
+        }
+
+        // 3. If the trailing letters are an incomplete radical, combine best reachable prefix + tail completion
+        if (fullHyps.isEmpty() && n > 1) {
+            for (pos in n - 1 downTo 1) {
+                val baseHyps = dp[pos]
+                if (baseHyps.isEmpty()) continue
+                val tail = buffer.substring(pos)
+                if (tail.length > MAX_SINGLE_LEN) break
+                val tailPrefs = store.getByPrefix(tail, 4)
+                if (tailPrefs.isNotEmpty()) {
+                    val prefixText = baseHyps[0].text
+                    for ((k, w) in tailPrefs) {
+                        val combined = prefixText + w
+                        if (seen.add(combined)) {
+                            results.add(BoshiamyCandidate(combined, buffer.substring(0, pos) + k, exact = false, consumeLength = n))
+                            if (results.size >= limit) return results
+                        }
+                    }
+                    break
+                }
+            }
+        }
+
+        // 4. Direct prefix matches when buffer is short (e.g. typing a single 3-4 code character)
+        if (n <= MAX_SINGLE_LEN && results.size < limit) {
+            for ((k, w) in store.getByPrefix(buffer, limit - results.size + 4)) {
+                if (seen.add(w)) {
+                    results.add(BoshiamyCandidate(w, k, exact = false, consumeLength = n))
+                    if (results.size >= limit) return results
+                }
+            }
+        }
+
+        // 5. Partial-prefix phrase & char candidates (consuming from index 0 so user can commit piece by piece)
+        if (n >= 2 && results.size < limit) {
+            val maxPrefixPos = minOf(n - 1, 14)
+            for (endPos in maxPrefixPos downTo 1) {
+                val hyps = dp[endPos]
+                if (hyps.isEmpty()) continue
+                for (h in hyps.take(2)) {
+                    if (h.text.length >= 2 && h.matchedPhrase && seen.add(h.text)) {
+                        results.add(BoshiamyCandidate(h.text, buffer.substring(0, endPos), exact = true, consumeLength = endPos))
+                        if (results.size >= limit) return results
+                    }
+                }
+            }
+            for (codeLen in minOf(MAX_SINGLE_LEN, n - 1) downTo 1) {
+                val sub = buffer.substring(0, codeLen)
+                for (w in getExactCached(sub).take(3)) {
+                    if (seen.add(w)) {
+                        results.add(BoshiamyCandidate(w, sub, exact = true, consumeLength = codeLen))
+                        if (results.size >= limit) return results
+                    }
+                }
+            }
+        }
+
         return results
     }
 }

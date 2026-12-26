@@ -81,6 +81,10 @@ class SymbolKeyboardView(
         refresh()
     }
 
+    fun setPreferredTabForMode(isChineseMode: Boolean) {
+        activeTabId = if (isChineseMode) "common" else "ascii"
+    }
+
     fun refresh() {
         val tabs = repository.getAllTabs()
         tabContainer.removeAllViews()
