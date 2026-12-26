@@ -245,6 +245,25 @@ class GraffitiRecognizer(jsonString: String) {
                 adjust("D", +0.10)
             }
         }
+
+        // 3. V vs Q: Q is a CCW loop that returns near its start point before extending a tail;
+        //    V starts top-left moving down-right to a sharp bottom vertex with no loop closure.
+        var minLoopReturnDist = Double.POSITIVE_INFINITY
+        val loopCheckStart = pts.size / 3
+        val loopCheckEnd = (pts.size * 4) / 5
+        for (i in loopCheckStart until loopCheckEnd) {
+            val d = StrokeUtils.dist(first, pts[i])
+            if (d < minLoopReturnDist) minLoopReturnDist = d
+        }
+        val startsDownRight = first.x < -0.10 && first.y < -0.10 && norm.startDir.x > 0.02 && norm.startDir.y > 0.45
+        val startsLeftwardLoop = norm.startDir.x < -0.15 && minLoopReturnDist < 0.30
+        if (startsLeftwardLoop) {
+            adjust("Q", -0.07)
+            adjust("V", +0.14)
+        } else if (startsDownRight && minLoopReturnDist > 0.34) {
+            adjust("V", -0.07)
+            adjust("Q", +0.14)
+        }
     }
 
     private fun simpleResult(type: ResultType, label: String, score: Double): RecognitionResult {

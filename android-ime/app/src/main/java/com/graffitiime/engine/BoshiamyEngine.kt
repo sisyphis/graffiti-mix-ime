@@ -229,13 +229,15 @@ class BoshiamyEngine(
     private data class BeamHyp(
         val text: String,
         val score: Double,
-        val matchedPhrase: Boolean
+        val matchedPhrase: Boolean,
+        val phraseCoveredChars: Int,
+        val singleCodeCount: Int
     )
 
     private fun runBeamSegmentation(buf: String): Array<List<BeamHyp>> {
         val n = buf.length
         val dp = Array<List<BeamHyp>>(n + 1) { emptyList() }
-        dp[0] = listOf(BeamHyp("", 0.0, false))
+        dp[0] = listOf(BeamHyp("", 0.0, false, 0, 0))
 
         for (pos in 0 until n) {
             val prevHyps = dp[pos]
@@ -259,24 +261,42 @@ class BoshiamyEngine(
                         val w = words[idx]
                         val newText = hyp.text + w
                         var bestPhraseBonus = 0.0
+                        var bestPhraseLen = 0
                         if (lexicon != null && newText.length >= 2) {
                             val maxP = minOf(4, newText.length)
                             for (pLen in 2..maxP) {
                                 val suf = newText.substring(newText.length - pLen)
                                 val b = lexicon.getPhraseBonus(suf)
-                                if (b > bestPhraseBonus) bestPhraseBonus = b
+                                if (b > bestPhraseBonus) {
+                                    bestPhraseBonus = b
+                                    bestPhraseLen = pLen
+                                }
                             }
                         }
                         // Only expand deeper candidates (idx >= 4) if they actually complete a phrase
                         if (idx >= 4 && bestPhraseBonus <= 0.0) continue
 
-                        val charScore = (lexicon?.getCharScore(w) ?: 0.0) * 0.7
-                        val stepScore = codeLen * 0.45 - idx * 0.55 + charScore + bestPhraseBonus
+                        // Balance per-character split penalty (-2.1) with code length and character frequency:
+                        // - Arbitrary 1-code chars pay an extra fragmentation penalty (-0.65) so compact multi-code
+                        //   words (e.g. fwv+eei -> 匯出) decisively beat fragmented chains (爆要出 / 四五要一一後).
+                        // - High-frequency grammatical particles (的/了/嗎/呢/吧/著/過/們) are exempt from the extra
+                        //   1-code penalty so natural sentences like 夢想中的輸入法 stay intact.
+                        val charScore = (lexicon?.getCharScore(w) ?: 0.0) * 0.70
+                        val isParticle = w.length == 1 && w[0] in "的了嗎呢吧著過們"
+                        val singleCodePenalty = if (codeLen == 1 && bestPhraseBonus <= 0.0 && !isParticle) -0.65 else 0.0
+                        val stepScore = codeLen * 1.05 - 2.10 + singleCodePenalty - idx * 0.55 + charScore + bestPhraseBonus
                         val totalScore = hyp.score + stepScore
+                        val newCovered = if (bestPhraseLen > 0) {
+                            minOf(newText.length, hyp.phraseCoveredChars + bestPhraseLen)
+                        } else {
+                            hyp.phraseCoveredChars
+                        }
                         val cand = BeamHyp(
                             text = newText,
                             score = totalScore,
-                            matchedPhrase = hyp.matchedPhrase || bestPhraseBonus > 0.0
+                            matchedPhrase = hyp.matchedPhrase || bestPhraseBonus > 0.0,
+                            phraseCoveredChars = newCovered,
+                            singleCodeCount = hyp.singleCodeCount + if (codeLen == 1) 1 else 0
                         )
                         val old = bucket[newText]
                         if (old == null || cand.score > old.score) {
@@ -291,6 +311,13 @@ class BoshiamyEngine(
             }
         }
         return dp
+    }
+
+    private fun isFragmentedNoise(hyp: BeamHyp, bufferLen: Int): Boolean {
+        if (hyp.text.length < 3) return false
+        val avgCodeLen = bufferLen.toDouble() / hyp.text.length
+        val phraseCoverage = hyp.phraseCoveredChars.toDouble() / hyp.text.length
+        return (avgCodeLen < 1.85 || hyp.singleCodeCount >= 3) && phraseCoverage < 0.60
     }
 
     fun getCandidates(limit: Int = 16): List<BoshiamyCandidate> {
@@ -331,11 +358,17 @@ class BoshiamyEngine(
         val dp = runBeamSegmentation(buffer)
         val fullHyps = dp[n]
 
+        val meaningfulFull = fullHyps.filter { !isFragmentedNoise(it, n) }
+        val phraseFull = meaningfulFull.filter {
+            it.matchedPhrase && (it.phraseCoveredChars.toDouble() / it.text.length) >= 0.50
+        }
+        val compactNonPhraseFull = meaningfulFull.filter { it !in phraseFull }
+
         // 1. If buffer itself has direct exact single-char match(es):
         if (directExact.isNotEmpty()) {
             // Promote strong multi-char phrase matches (e.g. "cid" -> "中的") ahead when phrase matched
-            for (h in fullHyps) {
-                if (h.text.length >= 2 && h.matchedPhrase && seen.add(h.text)) {
+            for (h in phraseFull) {
+                if (h.text.length >= 2 && seen.add(h.text)) {
                     results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
                     if (results.size >= 2) break
                 }
@@ -349,9 +382,9 @@ class BoshiamyEngine(
             }
         }
 
-        // 2. Full-buffer continuous segmentations (top 4)
+        // 2. Full-buffer phrase-backed segmentations first, then compact non-phrase segmentations (e.g. fwv+eei -> 匯出)
         var addedFull = 0
-        for (h in fullHyps) {
+        for (h in phraseFull + compactNonPhraseFull) {
             if (seen.add(h.text)) {
                 results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
                 addedFull++
@@ -361,9 +394,9 @@ class BoshiamyEngine(
         }
 
         // 3. If the trailing letters are an incomplete radical, combine best reachable prefix + tail completion
-        if (fullHyps.isEmpty() && n > 1) {
+        if (meaningfulFull.isEmpty() && n > 1) {
             for (pos in n - 1 downTo 1) {
-                val baseHyps = dp[pos]
+                val baseHyps = dp[pos].filter { !isFragmentedNoise(it, pos) }
                 if (baseHyps.isEmpty()) continue
                 val tail = buffer.substring(pos)
                 if (tail.length > MAX_SINGLE_LEN) break
@@ -412,6 +445,15 @@ class BoshiamyEngine(
                         results.add(BoshiamyCandidate(w, sub, exact = true, consumeLength = codeLen))
                         if (results.size >= limit) return results
                     }
+                }
+            }
+        }
+
+        // 6. Only if nothing else matched at all, fall back to any remaining full-buffer segmentation
+        if (results.isEmpty()) {
+            for (h in fullHyps.take(2)) {
+                if (seen.add(h.text)) {
+                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
                 }
             }
         }

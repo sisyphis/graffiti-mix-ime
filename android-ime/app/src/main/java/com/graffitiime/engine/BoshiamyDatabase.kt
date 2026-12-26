@@ -100,6 +100,52 @@ class BoshiamyDatabase(context: Context) :
         writableDatabase.delete(TABLE_USER_PHRASES, null, null)
     }
 
+    fun exportUserPhrases(): List<Pair<String, Int>> {
+        val out = ArrayList<Pair<String, Int>>()
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT phrase, freq FROM $TABLE_USER_PHRASES ORDER BY freq DESC, updated_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(c.getString(0) to c.getInt(1))
+            }
+        }
+        return out
+    }
+
+    fun importUserPhrases(entries: List<Pair<String, Int>>): Int {
+        if (entries.isEmpty()) return 0
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        var imported = 0
+        db.beginTransaction()
+        try {
+            val stmt = db.compileStatement(
+                """
+                INSERT INTO $TABLE_USER_PHRASES (phrase, freq, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(phrase) DO UPDATE SET freq = MAX(freq, excluded.freq), updated_at = excluded.updated_at
+                """.trimIndent()
+            )
+            for ((phrase, freq) in entries) {
+                val clean = phrase.trim()
+                if (clean.isEmpty() || clean.length > 8) continue
+                stmt.clearBindings()
+                stmt.bindString(1, clean)
+                stmt.bindLong(2, freq.coerceAtLeast(1).toLong())
+                stmt.bindLong(3, now)
+                stmt.executeInsert()
+                imported++
+            }
+            stmt.close()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return imported
+    }
+
     fun hasCustomTable(): Boolean = entryCount > 0
 
     override val cname: String

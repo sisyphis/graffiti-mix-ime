@@ -3,6 +3,7 @@ package com.graffitiime.ui
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -15,6 +16,7 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -33,6 +35,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeOrderContainer: LinearLayout
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Int): Int = (v * density).toInt()
+
+    private val exportPhrasesLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) exportUserPhrasesToUri(uri)
+    }
+
+    private val importPhrasesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) importUserPhrasesFromUri(uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -236,6 +250,38 @@ class MainActivity : AppCompatActivity() {
         }
         prefCard.addView(learnedPhraseStatusText)
 
+        val phraseBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        phraseBtnRow.addView(Button(this).apply {
+            text = "📤 匯出慣用詞庫"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            background = roundedBg("#1F2630", "#38BDF8")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener {
+                exportPhrasesLauncher.launch("graffiti_user_phrases.txt")
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+
+        phraseBtnRow.addView(Button(this).apply {
+            text = "📥 匯入慣用詞庫"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            background = roundedBg("#1F2630", "#34D399")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener {
+                importPhrasesLauncher.launch(arrayOf("text/plain", "*/*"))
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        prefCard.addView(phraseBtnRow)
+
         prefCard.addView(Button(this).apply {
             text = "清除個人慣用詞學習紀錄"
             isAllCaps = false
@@ -243,6 +289,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#FCA5A5"))
             background = roundedBg("#1F2630", "#7F1D1D")
             setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener {
                 val db = BoshiamyDatabase(this@MainActivity)
                 db.clearUserPhrases()
@@ -257,6 +307,46 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
         setContentView(scroll)
         ViewCompat.requestApplyInsets(scroll)
+    }
+
+    private fun exportUserPhrasesToUri(uri: Uri) {
+        try {
+            val db = BoshiamyDatabase(this)
+            val phrases = db.exportUserPhrases()
+            db.close()
+            contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                writer.write("# GraffitiMix IME Personal User Phrases (phrase<TAB>freq)\n")
+                for ((phrase, freq) in phrases) {
+                    writer.write("$phrase\t$freq\n")
+                }
+            }
+            Toast.makeText(this, "已匯出 ${phrases.size} 筆個人慣用詞", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "匯出失敗：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun importUserPhrasesFromUri(uri: Uri) {
+        try {
+            val entries = ArrayList<Pair<String, Int>>()
+            contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                reader.lineSequence().forEach { raw ->
+                    val line = raw.trim()
+                    if (line.isEmpty() || line.startsWith("#")) return@forEach
+                    val parts = line.split(Regex("\\s+"))
+                    val phrase = parts[0].trim()
+                    val freq = parts.getOrNull(1)?.toIntOrNull() ?: 1
+                    if (phrase.isNotEmpty()) entries.add(phrase to freq)
+                }
+            }
+            val db = BoshiamyDatabase(this)
+            val count = db.importUserPhrases(entries)
+            db.close()
+            refreshDbStatus()
+            Toast.makeText(this, "已匯入 $count 筆個人慣用詞", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "匯入失敗：${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onResume() {

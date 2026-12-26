@@ -249,6 +249,22 @@ class GraffitiMixEngineTest {
             val res = graffitiRec.recognize(pts, GraffitiMode.ENGLISH)
             assertEquals("O ($sDeg->$eDeg) misrecognized as ${res?.label}", "O", res?.label)
         }
+
+        // V vs Q disambiguation (both classic V and tailed V vs Q)
+        val vGuide = graffitiRec.letterGuides.first { it.label == "V" }
+        val qGuide = graffitiRec.letterGuides.first { it.label == "Q" }
+        val tailedV = listOf(
+            Pt(32.0, 28.0), Pt(60.0, 102.0), Pt(88.0, 176.0),
+            Pt(114.0, 102.0), Pt(140.0, 28.0), Pt(184.0, 28.0)
+        )
+        for (trial in 0 until 5) {
+            val vRes = graffitiRec.recognize(jitter(vGuide.primaryStroke, rng, 2.0, 2.0), GraffitiMode.ENGLISH)
+            assertEquals("V trial $trial misrecognized as ${vRes?.label}", "V", vRes?.label)
+
+            val qRes = graffitiRec.recognize(jitter(qGuide.primaryStroke, rng, 2.0, 2.0), GraffitiMode.ENGLISH)
+            assertEquals("Q trial $trial misrecognized as ${qRes?.label}", "Q", qRes?.label)
+        }
+        assertEquals("V", graffitiRec.recognize(tailedV, GraffitiMode.ENGLISH)?.label)
     }
 
     @Test
@@ -274,9 +290,9 @@ class GraffitiMixEngineTest {
             ctrl.togglePunctShift()
             assertEquals("Mode $zhMode comma", "，", ctrl.handleGraffitiStroke(listOf(Pt(140.0, 40.0), Pt(80.0, 160.0))).commitText)
             ctrl.togglePunctShift()
-            assertEquals("Mode $zhMode dunhao", "、", ctrl.handleGraffitiStroke(listOf(Pt(40.0, 160.0), Pt(160.0, 40.0))).commitText)
+            assertEquals("Mode $zhMode slash dunhao", "、", ctrl.handleGraffitiStroke(listOf(Pt(40.0, 160.0), Pt(160.0, 40.0))).commitText)
             ctrl.togglePunctShift()
-            assertEquals("Mode $zhMode dash", "—", ctrl.handleGraffitiStroke(listOf(Pt(40.0, 100.0), Pt(180.0, 100.0))).commitText)
+            assertEquals("Mode $zhMode dash dunhao", "、", ctrl.handleGraffitiStroke(listOf(Pt(40.0, 100.0), Pt(180.0, 100.0))).commitText)
         }
     }
 
@@ -331,6 +347,14 @@ class GraffitiMixEngineTest {
             wyu 法
             ab 阿
             cd 貓
+            f 四
+            w 五
+            v 要
+            e 一
+            i 後
+            fw 爆
+            fwv 匯
+            eei 出
             %chardef end
         """.trimIndent()
 
@@ -354,6 +378,16 @@ class GraffitiMixEngineTest {
         assertEquals("cidcaurbpwyu", engine.buffer)
         assertEquals("中的輸入法", engine.commitTop())
         assertEquals("", engine.buffer)
+
+        // Compact non-phrase word: fwveei -> 匯出 (NOT fragmented noise 四五要一一後)
+        for (c in "fwveei") engine.appendChar(c.toString())
+        val exportCands = engine.getCandidates()
+        assertEquals("匯出", exportCands.first().text)
+        assertFalse(
+            "Fragmented noise should be filtered out",
+            exportCands.any { it.text == "四五要一一後" }
+        )
+        engine.clear()
 
         // User phrase learning promotes custom personal phrase
         lexicon.recordUsage("阿貓")

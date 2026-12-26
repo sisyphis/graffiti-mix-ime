@@ -99,7 +99,7 @@ class ImeStateController(
                 chineseQuoteOpen = !chineseQuoteOpen
                 if (chineseQuoteOpen) "「" else "」"
             }
-            "-" -> "—"
+            "-" -> "、"
             "\\" -> "＼"
             "@" -> "＠"
             "$" -> "＄"

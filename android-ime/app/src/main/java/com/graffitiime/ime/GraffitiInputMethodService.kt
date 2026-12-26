@@ -351,19 +351,19 @@ class GraffitiInputMethodService : InputMethodService() {
         ))
         rootView.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(235)))
 
-        // 4. Bottom Action Bar (Shift, .Punct, Space, Backspace, Enter)
+        // 4. Bottom Action Bar (icon-only with left/right clearance for system collapse & IME switcher icons)
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(6), dp(6), dp(6), dp(8))
+            setPadding(dp(56), dp(6), dp(56), dp(8))
             setBackgroundColor(Color.parseColor("#0D1219"))
         }
 
-        shiftBtn = makeActionBtn("⇧ Shift", 1f) { applyOutcome(controller.cycleShift()) }
-        punctBtn = makeActionBtn(". 符號", 1f) {
+        shiftBtn = makeActionBtn("⇧", 1f) { applyOutcome(controller.cycleShift()) }
+        punctBtn = makeActionBtn("。", 1f) {
             writingPad.cancelPendingStrokes()
             applyOutcome(controller.togglePunctShift())
         }
-        val spaceBtn = makeActionBtn("空白 ␣", 1.7f) {}
+        val spaceBtn = makeActionBtn("␣", 1.6f) {}
         attachRepeatableTouchListener(
             btn = spaceBtn,
             initialDelayMs = 400L,
@@ -446,13 +446,13 @@ class GraffitiInputMethodService : InputMethodService() {
     private fun makeActionBtn(label: String, weight: Float, primary: Boolean = false, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
-            textSize = 12.5f
+            textSize = 18f
             isAllCaps = false
             setTextColor(Color.WHITE)
             background = roundedBg(if (primary) "#0284C7" else "#1F2630", if (primary) "#38BDF8" else "#2E3745")
             minimumWidth = 0
             minimumHeight = 0
-            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setPadding(dp(2), dp(4), dp(2), dp(4))
             layoutParams = LinearLayout.LayoutParams(0, dp(42), weight).apply {
                 marginStart = dp(3)
                 marginEnd = dp(3)
@@ -476,7 +476,17 @@ class GraffitiInputMethodService : InputMethodService() {
         val ic = currentInputConnection
         if (ic != null) {
             if (outcome.deleteLastChar) {
-                ic.deleteSurroundingText(1, 0)
+                val selected = ic.getSelectedText(0)
+                if (!selected.isNullOrEmpty()) {
+                    // Delete entire highlighted selection
+                    ic.commitText("", 1)
+                } else if (outcome.commitText.isNullOrEmpty()) {
+                    // Pure backspace: send KEYCODE_DEL so Android editors handle emoji/surrogates/cursor cleanly
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                } else {
+                    // Disambiguation replacement (delete 1 char before committing replacement)
+                    ic.deleteSurroundingText(1, 0)
+                }
             }
             if (!outcome.commitText.isNullOrEmpty()) {
                 ic.commitText(outcome.commitText, 1)
@@ -552,10 +562,12 @@ class GraffitiInputMethodService : InputMethodService() {
         }
         writingPad.hudStateText = stateHints.joinToString(" • ")
 
+        shiftBtn.text = if (controller.shiftState == 2) "⇪" else "⇧"
         shiftBtn.background = roundedBg(
             if (controller.shiftState > 0) "#163A59" else "#1F2630",
             if (controller.shiftState > 0) "#38BDF8" else "#2E3745"
         )
+        punctBtn.text = if (m.isChineseMode()) "。" else "."
         punctBtn.background = roundedBg(
             if (controller.punctShift) "#163A59" else "#1F2630",
             if (controller.punctShift) "#38BDF8" else "#2E3745"
