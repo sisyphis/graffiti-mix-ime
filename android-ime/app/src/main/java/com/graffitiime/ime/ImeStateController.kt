@@ -6,7 +6,7 @@ enum class InputMode(val shortLabel: String, val displayName: String) {
     ENGLISH("英", "英文 Graffiti"),
     NUMBER("數", "數字 Graffiti"),
     BOSHIAMY("蝦", "嘸蝦米"),
-    BOPOMOFO("注", "注音手寫"),
+    BOPOMOFO("注", "注音鍵盤"),
     PINYIN("拼", "漢語拼音"),
     SYMBOL("符", "符號表");
 
@@ -211,6 +211,13 @@ class ImeStateController(
             .map { it.label }
             .toMutableList()
         return buildOutcome(recognizedLabel = res.label)
+    }
+
+    fun handleBopomofoKey(symbol: String): ImeActionOutcome {
+        bopomofoComposer.addSymbol(symbol)
+        lastStrokeMode = InputMode.BOPOMOFO
+        lastDisambigCandidates.clear()
+        return buildOutcome(recognizedLabel = symbol)
     }
 
     fun handleToneButton(tone: String): ImeActionOutcome {

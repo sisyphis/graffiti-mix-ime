@@ -455,6 +455,8 @@ class GraffitiMixEngineTest {
             see 紐
             rjj 萃
             fll 已
+            h 時
+            reh 蕭
             qi 起
             fn 分
             %chardef end
@@ -484,6 +486,13 @@ class GraffitiMixEngineTest {
         val fllCands = engine.getCandidates()
         assertEquals("已", fllCands.first().text)
         assertFalse("四六六 should not be a priority candidate", fllCands.any { it.text == "四六六" })
+        engine.clear()
+
+        // reh -> 蕭 (NOT 二一時 even though 一時 is a dictionary phrase)
+        for (c in "reh") engine.appendChar(c.toString())
+        val rehCands = engine.getCandidates()
+        assertEquals("蕭", rehCands.first().text)
+        assertFalse("二一時 should not be a priority candidate", rehCands.any { it.text == "二一時" })
         engine.clear()
 
         // Normal single-numeral phrases like 一起 (e + qi) and 十分 (j + fn) still work

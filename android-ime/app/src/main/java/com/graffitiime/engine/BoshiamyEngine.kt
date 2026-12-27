@@ -331,6 +331,9 @@ class BoshiamyEngine(
 
     private fun isFragmentedNoise(hyp: BeamHyp, bufferLen: Int): Boolean {
         if (isSuppressedNumeralChain(hyp.text)) return true
+        if (hyp.text.length >= 3 && hyp.singleCodeCount == hyp.text.length && lexicon?.isKnownPhrase(hyp.text) != true) {
+            return true
+        }
         if (hyp.text.length < 3) return false
         val avgCodeLen = bufferLen.toDouble() / hyp.text.length
         val phraseCoverage = hyp.phraseCoveredChars.toDouble() / hyp.text.length
@@ -383,9 +386,12 @@ class BoshiamyEngine(
 
         // 1. If buffer itself has direct exact single-char match(es):
         if (directExact.isNotEmpty()) {
-            // Promote strong multi-char phrase matches (e.g. "cid" -> "中的") ahead when phrase matched
+            // Promote strong multi-char phrase matches (e.g. "cid" -> "中的") ahead only when
+            // the entire text is phrase-covered and not made solely of 1-code radicals (unless manually added)
             for (h in phraseFull) {
-                if (h.text.length >= 2 && seen.add(h.text)) {
+                val fullyCovered = h.phraseCoveredChars >= h.text.length
+                val notAllSingleCode = h.singleCodeCount < h.text.length || lexicon?.isManualPhrase(h.text) == true
+                if (h.text.length >= 2 && fullyCovered && notAllSingleCode && seen.add(h.text)) {
                     results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
                     if (results.size >= 2) break
                 }

@@ -50,6 +50,7 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var writingPad: WritingPadView
     private lateinit var padWrapper: FrameLayout
     private lateinit var toneRail: LinearLayout
+    private lateinit var bopomofoKeyboardView: BopomofoKeyboardView
     private lateinit var symbolKeyboardView: SymbolKeyboardView
     private val modeButtons = LinkedHashMap<InputMode, Button>()
     private var renderedModeOrder: List<InputMode> = emptyList()
@@ -172,6 +173,9 @@ class GraffitiInputMethodService : InputMethodService() {
             writingPad.multiStrokeTimeoutMs = timeout
             writingPad.unistrokeOnly = uniOnly
             writingPad.hapticFeedbackEnabledPref = haptic
+        }
+        if (::bopomofoKeyboardView.isInitialized) {
+            bopomofoKeyboardView.hapticFeedbackEnabledPref = haptic
         }
         if (::modeBar.isInitialized) {
             rebuildModeBarIfNeeded()
@@ -761,10 +765,12 @@ class GraffitiInputMethodService : InputMethodService() {
     private fun refreshUi(outcome: ImeActionOutcome) {
         val m = controller.mode
         val isSymbol = m == InputMode.SYMBOL
-        padWrapper.visibility = if (isSymbol) View.GONE else View.VISIBLE
+        val isBopomofoKeyboard = m == InputMode.BOPOMOFO && !controller.punctShift
+        padWrapper.visibility = if (isSymbol || isBopomofoKeyboard) View.GONE else View.VISIBLE
+        bopomofoKeyboardView.visibility = if (isBopomofoKeyboard) View.VISIBLE else View.GONE
         symbolKeyboardView.visibility = if (isSymbol) View.VISIBLE else View.GONE
-        toneRail.visibility = if (m == InputMode.BOPOMOFO && !controller.punctShift) View.VISIBLE else View.GONE
-        writingPad.multiStrokeMode = (m == InputMode.BOPOMOFO && !controller.punctShift)
+        toneRail.visibility = View.GONE
+        writingPad.multiStrokeMode = false
         if (isSymbol) symbolKeyboardView.refresh()
 
         for ((modeKey, btn) in modeButtons) {
