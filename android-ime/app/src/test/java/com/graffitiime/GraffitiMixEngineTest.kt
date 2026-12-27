@@ -395,4 +395,104 @@ class GraffitiMixEngineTest {
         for (c in "abcd") engine.appendChar(c.toString())
         assertEquals("阿貓", engine.getCandidates().first().text)
     }
+
+    @Test
+    fun testBopomofoAutoLearningAndManualPhraseAcrossEngines() {
+        val lexicon = PhraseLexicon(dictJson)
+        val committed = mutableListOf<String>()
+        val bpmf = BopomofoComposer(dictJson, lexicon).apply {
+            onPhraseCommitted = { committed.add(it) }
+        }
+        val py = PinyinComposer(dictJson, lexicon)
+
+        // 1. Bopomofo auto-learning triggers callback & updates shared lexicon
+        bpmf.addSymbol("ㄋ")
+        bpmf.addSymbol("ㄧ")
+        bpmf.addSymbol("ˇ")
+        bpmf.addSymbol("ㄏ")
+        bpmf.addSymbol("ㄠ")
+        bpmf.addSymbol("ˇ")
+        assertEquals("你好", bpmf.commitCandidate(0))
+        assertEquals(listOf("你好"), committed)
+        assertTrue(lexicon.getUserCount("你好") >= 1)
+
+        // 2. Manual custom phrase not in built-in dict -> works in Bopomofo, Pinyin, and Boshiamy
+        val customPhrase = "星際拉麵"
+        assertTrue(lexicon.addManualPhrase(customPhrase))
+
+        // Bopomofo (exact tones: ㄒㄧㄥ ㄐㄧˋ ㄌㄚ ㄇㄧㄢˋ)
+        for (sym in listOf("ㄒ", "ㄧ", "ㄥ")) bpmf.addSymbol(sym)
+        bpmf.handleSpace() // 1st tone
+        for (sym in listOf("ㄐ", "ㄧ", "ˋ")) bpmf.addSymbol(sym)
+        for (sym in listOf("ㄌ", "ㄚ")) bpmf.addSymbol(sym)
+        bpmf.handleSpace() // 1st tone
+        for (sym in listOf("ㄇ", "ㄧ", "ㄢ", "ˋ")) bpmf.addSymbol(sym)
+        assertEquals(customPhrase, bpmf.getCandidates().first().text)
+        bpmf.clear()
+
+        // Pinyin (continuous toneless: xingjilamian)
+        for (c in "xingjilamian") py.appendChar(c.toString())
+        assertEquals(customPhrase, py.getCandidates().first().text)
+        py.clear()
+    }
+
+    @Test
+    fun testBoshiamySuppressesSingleRadicalNumeralCombos() {
+        val numeralCin = """
+            %ename testnum
+            %cname 測試數字連打表
+            %chardef begin
+            e 一
+            r 二
+            s 三
+            f 四
+            w 五
+            l 六
+            c 七
+            b 八
+            k 九
+            j 十
+            see 紐
+            rjj 萃
+            fll 已
+            qi 起
+            fn 分
+            %chardef end
+        """.trimIndent()
+
+        val lexicon = PhraseLexicon(dictJson)
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(numeralCin)), lexicon).apply {
+            continuousMode = true
+        }
+
+        // see -> 紐 (NOT 三一一)
+        for (c in "see") engine.appendChar(c.toString())
+        val seeCands = engine.getCandidates()
+        assertEquals("紐", seeCands.first().text)
+        assertFalse("三一一 should not be a priority candidate", seeCands.any { it.text == "三一一" })
+        engine.clear()
+
+        // rjj -> 萃 (NOT 二十十)
+        for (c in "rjj") engine.appendChar(c.toString())
+        val rjjCands = engine.getCandidates()
+        assertEquals("萃", rjjCands.first().text)
+        assertFalse("二十十 should not be a priority candidate", rjjCands.any { it.text == "二十十" })
+        engine.clear()
+
+        // fll -> 已 (NOT 四六六)
+        for (c in "fll") engine.appendChar(c.toString())
+        val fllCands = engine.getCandidates()
+        assertEquals("已", fllCands.first().text)
+        assertFalse("四六六 should not be a priority candidate", fllCands.any { it.text == "四六六" })
+        engine.clear()
+
+        // Normal single-numeral phrases like 一起 (e + qi) and 十分 (j + fn) still work
+        for (c in "eqi") engine.appendChar(c.toString())
+        assertEquals("一起", engine.getCandidates().first().text)
+        engine.clear()
+
+        for (c in "jfn") engine.appendChar(c.toString())
+        assertEquals("十分", engine.getCandidates().first().text)
+        engine.clear()
+    }
 }

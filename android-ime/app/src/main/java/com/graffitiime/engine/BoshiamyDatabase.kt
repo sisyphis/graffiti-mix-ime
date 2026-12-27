@@ -13,7 +13,7 @@ class BoshiamyDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "boshiamy_cin.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_ENTRIES = "cin_entries"
         private const val TABLE_META = "cin_meta"
         private const val TABLE_USER_PHRASES = "user_phrases"
@@ -48,7 +48,8 @@ class BoshiamyDatabase(context: Context) :
             CREATE TABLE IF NOT EXISTS $TABLE_USER_PHRASES (
                 phrase TEXT PRIMARY KEY,
                 freq INTEGER NOT NULL DEFAULT 1,
-                updated_at INTEGER NOT NULL DEFAULT 0
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                manual INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -57,6 +58,8 @@ class BoshiamyDatabase(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createUserPhrasesTable(db)
+        } else if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE $TABLE_USER_PHRASES ADD COLUMN manual INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -74,11 +77,47 @@ class BoshiamyDatabase(context: Context) :
         )
     }
 
+    /** Manually added phrase (add-word mode / import): marks it as manual and ensures freq >= 1. */
+    fun addManualPhrase(phrase: String) {
+        val clean = phrase.trim()
+        if (clean.length !in 2..8) return
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        db.execSQL(
+            """
+            INSERT INTO $TABLE_USER_PHRASES (phrase, freq, updated_at, manual)
+            VALUES (?, 1, ?, 1)
+            ON CONFLICT(phrase) DO UPDATE SET manual = 1, updated_at = excluded.updated_at
+            """.trimIndent(),
+            arrayOf(clean, now)
+        )
+    }
+
+    fun loadManualPhrases(): List<String> {
+        val out = ArrayList<String>()
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT phrase FROM $TABLE_USER_PHRASES WHERE manual = 1 ORDER BY updated_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    fun manualPhraseCount(): Int {
+        val db = readableDatabase
+        db.rawQuery("SELECT COUNT(*) FROM $TABLE_USER_PHRASES WHERE manual = 1", null).use { c ->
+            if (c.moveToFirst()) return c.getInt(0)
+        }
+        return 0
+    }
+
     fun loadUserPhrases(limit: Int = 2000): Map<String, Int> {
         val out = HashMap<String, Int>()
         val db = readableDatabase
         db.rawQuery(
-            "SELECT phrase, freq FROM $TABLE_USER_PHRASES ORDER BY freq DESC, updated_at DESC LIMIT ?",
+            "SELECT phrase, freq FROM $TABLE_USER_PHRASES ORDER BY manual DESC, freq DESC, updated_at DESC LIMIT ?",
             arrayOf(limit.toString())
         ).use { c ->
             while (c.moveToNext()) {
@@ -123,9 +162,12 @@ class BoshiamyDatabase(context: Context) :
         try {
             val stmt = db.compileStatement(
                 """
-                INSERT INTO $TABLE_USER_PHRASES (phrase, freq, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(phrase) DO UPDATE SET freq = MAX(freq, excluded.freq), updated_at = excluded.updated_at
+                INSERT INTO $TABLE_USER_PHRASES (phrase, freq, updated_at, manual)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(phrase) DO UPDATE SET
+                    freq = MAX(freq, excluded.freq),
+                    manual = MAX(manual, excluded.manual),
+                    updated_at = excluded.updated_at
                 """.trimIndent()
             )
             for ((phrase, freq) in entries) {
@@ -135,6 +177,7 @@ class BoshiamyDatabase(context: Context) :
                 stmt.bindString(1, clean)
                 stmt.bindLong(2, freq.coerceAtLeast(1).toLong())
                 stmt.bindLong(3, now)
+                stmt.bindLong(4, if (clean.length >= 2) 1L else 0L)
                 stmt.executeInsert()
                 imported++
             }

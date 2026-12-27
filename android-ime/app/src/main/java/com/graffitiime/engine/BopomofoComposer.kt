@@ -16,21 +16,35 @@ data class SpaceActionResult(
 
 /**
  * Bopomofo syllable composer & multi-syllable phrase lookup engine.
+ * Shares [PhraseLexicon] with the other Chinese engines so personal phrase frequencies
+ * (auto-learned on commit) and manually added phrases affect Bopomofo candidates too.
  */
-class BopomofoComposer(dictJson: String) {
+class BopomofoComposer(
+    dictJson: String,
+    private val lexicon: PhraseLexicon = PhraseLexicon(dictJson)
+) {
 
     companion object {
         val INITIALS = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ".map { it.toString() }.toSet()
         val MEDIALS = setOf("ㄧ", "ㄨ", "ㄩ")
         val FINALS = "ㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ".map { it.toString() }.toSet()
         val TONES = setOf("ˊ", "ˇ", "ˋ", "˙")
+        private const val MAX_PHRASE_SYLLABLES = PhraseLexicon.MAX_MANUAL_LEN
+
+        fun stripTones(syllable: String): String = syllable.filter { it.toString() !in TONES }
     }
 
     private val chars: Map<String, List<String>>
     private val phrases: Map<String, List<String>>
     private val allSyllables: List<String>
     private val syllableSet: Set<String>
-    private val userFreq = HashMap<String, Int>()
+
+    var onPhraseCommitted: ((String) -> Unit)? = null
+
+    // Manual phrase index (exact toned key & toneless key -> phrases), rebuilt when lexicon changes
+    private var indexedManualVersion = -1
+    private val manualExact = HashMap<String, MutableList<String>>()
+    private val manualToneless = HashMap<String, MutableList<String>>()
 
     private val completedSyllables = ArrayList<String>()
     private var curInitial = ""
@@ -44,6 +58,21 @@ class BopomofoComposer(dictJson: String) {
         phrases = parseStringListMap(root.optJSONObject("phrases"))
         allSyllables = chars.keys.toList()
         syllableSet = chars.keys
+    }
+
+    private fun ensureManualIndex() {
+        if (indexedManualVersion == lexicon.manualVersion) return
+        indexedManualVersion = lexicon.manualVersion
+        manualExact.clear()
+        manualToneless.clear()
+        for (p in lexicon.manualPhraseList()) {
+            for (reading in lexicon.bopomofoReadingsOf(p)) {
+                val exactKey = reading.joinToString(" ")
+                val tonelessKey = reading.joinToString(" ") { stripTones(it) }
+                manualExact.getOrPut(exactKey) { ArrayList() }.let { if (p !in it) it.add(p) }
+                manualToneless.getOrPut(tonelessKey) { ArrayList() }.let { if (p !in it) it.add(p) }
+            }
+        }
     }
 
     private fun parseStringListMap(obj: JSONObject?): Map<String, List<String>> {
@@ -223,12 +252,21 @@ class BopomofoComposer(dictJson: String) {
         val results = ArrayList<BopomofoCandidate>(limit)
         val seen = HashSet<String>()
 
-        // 1. Multi-syllable phrases (longest first)
-        val maxLen = minOf(seq.size, 4)
+        // 1. Multi-syllable phrases (longest first): manual phrases + dictionary phrases,
+        //    ranked by personal frequency / manual-phrase bonus from the shared lexicon.
+        ensureManualIndex()
+        val maxLen = minOf(seq.size, MAX_PHRASE_SYLLABLES)
         for (len in maxLen downTo 2) {
-            val key = seq.subList(0, len).joinToString(" ")
-            val pList = phrases[key] ?: continue
-            for (p in pList) {
+            val sub = seq.subList(0, len)
+            val key = sub.joinToString(" ")
+            val merged = ArrayList<String>()
+            manualExact[key]?.let { merged.addAll(it) }
+            if (merged.isEmpty()) {
+                manualToneless[sub.joinToString(" ") { stripTones(it) }]?.let { merged.addAll(it) }
+            }
+            phrases[key]?.let { merged.addAll(it) }
+            if (merged.isEmpty()) continue
+            for (p in merged.sortedByDescending { lexicon.getPhraseBonus(it) }) {
                 if (seen.add(p)) {
                     results.add(BopomofoCandidate(p, len, isPhrase = true))
                 }
@@ -239,7 +277,7 @@ class BopomofoComposer(dictJson: String) {
         val first = seq[0]
         val exactChars = chars[first]
         if (exactChars != null) {
-            val sorted = exactChars.sortedByDescending { userFreq[it] ?: 0 }
+            val sorted = exactChars.sortedByDescending { lexicon.getUserCount(it) }
             for (ch in sorted) {
                 if (seen.add(ch)) {
                     results.add(BopomofoCandidate(ch, 1, isPhrase = false))
@@ -271,7 +309,8 @@ class BopomofoComposer(dictJson: String) {
         val cands = getCandidates()
         if (index !in cands.indices) return null
         val picked = cands[index]
-        userFreq[picked.text] = (userFreq[picked.text] ?: 0) + 1
+        lexicon.recordUsage(picked.text)
+        onPhraseCommitted?.invoke(picked.text)
 
         var toConsume = picked.consumeCount
         while (toConsume > 0 && completedSyllables.isNotEmpty()) {

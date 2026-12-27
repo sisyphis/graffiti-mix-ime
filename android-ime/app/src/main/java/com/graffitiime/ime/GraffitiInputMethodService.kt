@@ -39,6 +39,10 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var phraseLexicon: PhraseLexicon
 
     private lateinit var rootView: LinearLayout
+    private lateinit var addWordBar: LinearLayout
+    private lateinit var addWordPreviewView: TextView
+    private lateinit var addWordConfirmBtn: Button
+    private lateinit var addWordBtn: Button
     private lateinit var modeBar: LinearLayout
     private lateinit var composingView: TextView
     private lateinit var candidateContainer: LinearLayout
@@ -49,8 +53,14 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var symbolKeyboardView: SymbolKeyboardView
     private val modeButtons = LinkedHashMap<InputMode, Button>()
     private var renderedModeOrder: List<InputMode> = emptyList()
-    private lateinit var shiftBtn: Button
-    private lateinit var punctBtn: Button
+    private lateinit var shiftBtn: ActionKeyView
+    private lateinit var punctBtn: ActionKeyView
+
+    private var addWordMode: Boolean = false
+    private val addWordBuffer = StringBuilder()
+    private var addWordQuickPicks: List<String> = emptyList()
+    private var addWordStatusBanner: String? = null
+    private var clearBannerRunnable: Runnable? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dbExecutor = Executors.newSingleThreadExecutor()
@@ -58,6 +68,15 @@ class GraffitiInputMethodService : InputMethodService() {
 
     private val density by lazy { resources.displayMetrics.density }
     private fun dp(v: Int): Int = (v * density).toInt()
+
+    private fun recordPhraseAsync(phrase: String) {
+        dbExecutor.execute {
+            try {
+                boshiamyDatabase.recordUserPhrase(phrase)
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -71,36 +90,26 @@ class GraffitiInputMethodService : InputMethodService() {
         boshiamyDatabase = BoshiamyDatabase(this)
         phraseLexicon = PhraseLexicon(dictJson).apply {
             loadUserFrequencies(boshiamyDatabase.loadUserPhrases())
+            loadManualPhrases(boshiamyDatabase.loadManualPhrases())
         }
 
         val activeStore: BoshiamyStore = if (boshiamyDatabase.hasCustomTable()) boshiamyDatabase else demoCinStore
         val boshiamyEngine = BoshiamyEngine(activeStore, phraseLexicon).apply {
             continuousMode = ImePrefs.boshiamyContinuous(this@GraffitiInputMethodService)
-            onPhraseCommitted = { phrase ->
-                dbExecutor.execute {
-                    try {
-                        boshiamyDatabase.recordUserPhrase(phrase)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+            onPhraseCommitted = ::recordPhraseAsync
+        }
+        val bopomofoComposer = BopomofoComposer(dictJson, phraseLexicon).apply {
+            onPhraseCommitted = ::recordPhraseAsync
         }
         val pinyinComposer = PinyinComposer(dictJson, phraseLexicon).apply {
-            onPhraseCommitted = { phrase ->
-                dbExecutor.execute {
-                    try {
-                        boshiamyDatabase.recordUserPhrase(phrase)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+            onPhraseCommitted = ::recordPhraseAsync
         }
 
         controller = ImeStateController(
             graffitiRecognizer = GraffitiRecognizer(graffitiJson),
             bopomofoRecognizer = BopomofoRecognizer(bopomofoJson),
             boshiamyEngine = boshiamyEngine,
-            bopomofoComposer = BopomofoComposer(dictJson),
+            bopomofoComposer = bopomofoComposer,
             pinyinComposer = pinyinComposer
         )
         symbolRepository = SymbolRepository(symbolsJson, ImePrefs.get(this))
@@ -108,6 +117,7 @@ class GraffitiInputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         stopRepeatKey()
+        clearBannerRunnable?.let { mainHandler.removeCallbacks(it) }
         dbExecutor.shutdown()
         super.onDestroy()
         if (::boshiamyDatabase.isInitialized) {
@@ -117,12 +127,14 @@ class GraffitiInputMethodService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         stopRepeatKey()
+        exitAddWordMode(refresh = false)
         super.onFinishInputView(finishingInput)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         stopRepeatKey()
+        exitAddWordMode(refresh = false)
         syncPreferencesAndStore()
         controller.resetComposing()
         if (::writingPad.isInitialized) {
@@ -150,6 +162,7 @@ class GraffitiInputMethodService : InputMethodService() {
         controller.unistrokeOnlyBopomofo = uniOnly
         controller.boshiamyEngine.continuousMode = boshiamyCont
         phraseLexicon.loadUserFrequencies(boshiamyDatabase.loadUserPhrases())
+        phraseLexicon.loadManualPhrases(boshiamyDatabase.loadManualPhrases())
 
         val targetStore: BoshiamyStore = if (boshiamyDatabase.hasCustomTable()) boshiamyDatabase else demoCinStore
         controller.boshiamyEngine.setStore(targetStore)
@@ -213,10 +226,77 @@ class GraffitiInputMethodService : InputMethodService() {
             insets
         }
 
+        // 0. Manual Add-Word Bar (visible only while in independent add-word mode)
+        addWordBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            setBackgroundColor(Color.parseColor("#112622"))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
+        }
+        val addWordBadge = TextView(this).apply {
+            text = "加詞"
+            textSize = 12f
+            setTextColor(Color.parseColor("#34D399"))
+            background = roundedBg("#0A3629", "#34D399")
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        addWordBar.addView(addWordBadge, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(6) })
+
+        addWordPreviewView = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            maxLines = 1
+        }
+        addWordBar.addView(addWordPreviewView, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ))
+
+        addWordConfirmBtn = Button(this).apply {
+            text = "✓ 加入"
+            textSize = 12.5f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundedBg("#059669", "#34D399")
+            minimumWidth = 0
+            minimumHeight = 0
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setOnClickListener { confirmAddWordBuffer() }
+        }
+        addWordBar.addView(addWordConfirmBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(30)
+        ).apply { marginStart = dp(6) })
+
+        val addWordCancelBtn = Button(this).apply {
+            text = "✕"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#CBD5E1"))
+            background = roundedBg("#1F2630", "#475569")
+            minimumWidth = 0
+            minimumHeight = 0
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setOnClickListener { exitAddWordMode(refresh = true) }
+        }
+        addWordBar.addView(addWordCancelBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(30)
+        ).apply { marginStart = dp(4) })
+
+        rootView.addView(addWordBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
+
         // 1. Candidate & Composing Strip
         val candidateStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
             setBackgroundColor(Color.parseColor("#0D1219"))
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
@@ -233,7 +313,10 @@ class GraffitiInputMethodService : InputMethodService() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginEnd = dp(6) })
 
-        candidateContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        candidateContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val candScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(candidateContainer)
@@ -242,11 +325,29 @@ class GraffitiInputMethodService : InputMethodService() {
 
         disambigContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
         }
         candidateStrip.addView(disambigContainer, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(6) })
+
+        addWordBtn = Button(this).apply {
+            text = "+詞"
+            textSize = 12.5f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#34D399"))
+            background = roundedBg("#162421", "#2D6A57")
+            minimumWidth = 0
+            minWidth = dp(40)
+            minimumHeight = 0
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setOnClickListener { onAddWordButtonClicked() }
+        }
+        candidateStrip.addView(addWordBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(32)
         ).apply { marginStart = dp(6) })
 
         rootView.addView(candidateStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
@@ -351,19 +452,23 @@ class GraffitiInputMethodService : InputMethodService() {
         ))
         rootView.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(235)))
 
-        // 4. Bottom Action Bar (icon-only with left/right clearance for system collapse & IME switcher icons)
+        // 4. Bottom Action Bar (uniform vector-icon keys with baseline alignment disabled & safe bottom clearance)
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(56), dp(6), dp(56), dp(8))
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            setPadding(dp(56), dp(6), dp(56), dp(12))
             setBackgroundColor(Color.parseColor("#0D1219"))
         }
 
-        shiftBtn = makeActionBtn("⇧", 1f) { applyOutcome(controller.cycleShift()) }
-        punctBtn = makeActionBtn("。", 1f) {
+        shiftBtn = makeActionKey(ActionKeyView.IconType.SHIFT, 1f, contentDesc = "Shift") {
+            applyOutcome(controller.cycleShift())
+        }
+        punctBtn = makeActionKey(ActionKeyView.IconType.PUNCT_ZH, 1f, contentDesc = "標點符號") {
             writingPad.cancelPendingStrokes()
             applyOutcome(controller.togglePunctShift())
         }
-        val spaceBtn = makeActionBtn("␣", 1.6f) {}
+        val spaceBtn = makeActionKey(ActionKeyView.IconType.SPACE, 1.6f, contentDesc = "空白") {}
         attachRepeatableTouchListener(
             btn = spaceBtn,
             initialDelayMs = 400L,
@@ -373,7 +478,7 @@ class GraffitiInputMethodService : InputMethodService() {
             applyOutcome(controller.handleCommand("SPACE"))
         }
 
-        val bsBtn = makeActionBtn("⌫", 1f) {}
+        val bsBtn = makeActionKey(ActionKeyView.IconType.BACKSPACE, 1f, contentDesc = "退格") {}
         attachRepeatableTouchListener(
             btn = bsBtn,
             initialDelayMs = 400L,
@@ -383,7 +488,9 @@ class GraffitiInputMethodService : InputMethodService() {
             applyOutcome(controller.handleCommand("BACKSPACE"))
         }
 
-        val enterBtn = makeActionBtn("↵", 1f, primary = true) { applyOutcome(controller.handleCommand("RETURN")) }
+        val enterBtn = makeActionKey(ActionKeyView.IconType.ENTER, 1f, primary = true, contentDesc = "換行") {
+            applyOutcome(controller.handleCommand("RETURN"))
+        }
 
         actionBar.addView(shiftBtn)
         actionBar.addView(punctBtn)
@@ -405,7 +512,7 @@ class GraffitiInputMethodService : InputMethodService() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachRepeatableTouchListener(
-        btn: Button,
+        btn: View,
         initialDelayMs: Long,
         repeatIntervalMs: Long,
         blockRepeatWhenComposing: Boolean,
@@ -443,22 +550,145 @@ class GraffitiInputMethodService : InputMethodService() {
         }
     }
 
-    private fun makeActionBtn(label: String, weight: Float, primary: Boolean = false, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            textSize = 18f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
+    private fun makeActionKey(
+        iconType: ActionKeyView.IconType,
+        weight: Float,
+        primary: Boolean = false,
+        contentDesc: String,
+        onClick: () -> Unit
+    ): ActionKeyView {
+        return ActionKeyView(this, iconType).apply {
+            contentDescription = contentDesc
             background = roundedBg(if (primary) "#0284C7" else "#1F2630", if (primary) "#38BDF8" else "#2E3745")
-            minimumWidth = 0
-            minimumHeight = 0
-            setPadding(dp(2), dp(4), dp(2), dp(4))
             layoutParams = LinearLayout.LayoutParams(0, dp(42), weight).apply {
+                gravity = Gravity.CENTER_VERTICAL
                 marginStart = dp(3)
                 marginEnd = dp(3)
             }
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                if (ImePrefs.hapticEnabled(this@GraffitiInputMethodService)) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                onClick()
+            }
         }
+    }
+
+    // ---------- Manual Add-Word Mode (Option C: selection capture + cursor-before quick picks + composing) ----------
+
+    private fun onAddWordButtonClicked() {
+        if (addWordMode) {
+            exitAddWordMode(refresh = true)
+            return
+        }
+        val ic = currentInputConnection
+        val selected = ic?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        if (selected.isNotEmpty()) {
+            if (selected.length in 2..PhraseLexicon.MAX_MANUAL_LEN) {
+                saveManualPhrase(selected)
+                return
+            } else {
+                showStatusBanner("請框選 2–${PhraseLexicon.MAX_MANUAL_LEN} 字加入詞庫")
+                return
+            }
+        }
+        enterAddWordMode()
+    }
+
+    private fun enterAddWordMode() {
+        if (::writingPad.isInitialized) writingPad.cancelPendingStrokes()
+        controller.resetComposing()
+        currentInputConnection?.finishComposingText()
+
+        addWordMode = true
+        addWordBuffer.clear()
+        val before = currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        addWordQuickPicks = extractQuickPickCandidates(before)
+        addWordStatusBanner = null
+        clearBannerRunnable?.let { mainHandler.removeCallbacks(it) }
+
+        refreshUi(controller.setMode(controller.mode))
+    }
+
+    private fun exitAddWordMode(refresh: Boolean) {
+        if (!addWordMode && addWordBuffer.isEmpty() && addWordQuickPicks.isEmpty()) return
+        addWordMode = false
+        addWordBuffer.clear()
+        addWordQuickPicks = emptyList()
+        if (::writingPad.isInitialized) writingPad.cancelPendingStrokes()
+        controller.resetComposing()
+        if (refresh && ::rootView.isInitialized) {
+            refreshUi(controller.setMode(controller.mode))
+        }
+    }
+
+    private fun confirmAddWordBuffer() {
+        val phrase = addWordBuffer.toString().trim()
+        if (phrase.length !in 2..PhraseLexicon.MAX_MANUAL_LEN) {
+            showStatusBanner("新詞長度需為 2–${PhraseLexicon.MAX_MANUAL_LEN} 字")
+            return
+        }
+        exitAddWordMode(refresh = false)
+        saveManualPhrase(phrase)
+    }
+
+    private fun saveManualPhrase(phrase: String) {
+        val clean = phrase.trim()
+        if (clean.length !in 2..PhraseLexicon.MAX_MANUAL_LEN) return
+        val isNew = phraseLexicon.addManualPhrase(clean)
+        dbExecutor.execute {
+            try {
+                boshiamyDatabase.addManualPhrase(clean)
+            } catch (_: Exception) {
+            }
+        }
+        showStatusBanner(if (isNew) "✓ 已加入「$clean」" else "✓ 已更新「$clean」")
+    }
+
+    private fun showStatusBanner(msg: String) {
+        addWordStatusBanner = msg
+        clearBannerRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            addWordStatusBanner = null
+            if (::rootView.isInitialized) {
+                refreshUi(controller.setMode(controller.mode))
+            }
+        }
+        clearBannerRunnable = r
+        mainHandler.postDelayed(r, 2200L)
+        if (::rootView.isInitialized) {
+            refreshUi(controller.setMode(controller.mode))
+        }
+    }
+
+    private fun extractQuickPickCandidates(beforeCursor: String): List<String> {
+        if (beforeCursor.isEmpty()) return emptyList()
+        // Collect trailing contiguous word characters (stop at whitespace or punctuation)
+        var start = beforeCursor.length
+        while (start > 0 && beforeCursor.length - start < 6) {
+            val ch = beforeCursor[start - 1]
+            if (ch.isWhitespace() || isPunctuationSeparator(ch)) break
+            start--
+        }
+        val chunk = beforeCursor.substring(start)
+        if (chunk.length < 2) return emptyList()
+        val picks = ArrayList<String>()
+        for (len in 2..chunk.length) {
+            picks.add(chunk.substring(chunk.length - len))
+        }
+        return picks
+    }
+
+    private fun isPunctuationSeparator(ch: Char): Boolean {
+        val type = Character.getType(ch)
+        return type == Character.CONNECTOR_PUNCTUATION.toInt() ||
+            type == Character.DASH_PUNCTUATION.toInt() ||
+            type == Character.START_PUNCTUATION.toInt() ||
+            type == Character.END_PUNCTUATION.toInt() ||
+            type == Character.INITIAL_QUOTE_PUNCTUATION.toInt() ||
+            type == Character.FINAL_QUOTE_PUNCTUATION.toInt() ||
+            type == Character.OTHER_PUNCTUATION.toInt() ||
+            ch == '\n' || ch == '\r' || ch == '\t'
     }
 
     private fun switchMode(newMode: InputMode) {
@@ -473,6 +703,27 @@ class GraffitiInputMethodService : InputMethodService() {
     }
 
     private fun applyOutcome(outcome: ImeActionOutcome) {
+        if (addWordMode) {
+            if (outcome.deleteLastChar && addWordBuffer.isNotEmpty()) {
+                addWordBuffer.deleteCharAt(addWordBuffer.length - 1)
+            }
+            if (!outcome.commitText.isNullOrEmpty()) {
+                val filtered = outcome.commitText.filter { !it.isWhitespace() }
+                if (filtered.isNotEmpty()) {
+                    val remaining = PhraseLexicon.MAX_MANUAL_LEN - addWordBuffer.length
+                    if (remaining > 0) {
+                        addWordBuffer.append(filtered.take(remaining))
+                    }
+                }
+            }
+            if (outcome.sendEnterKey && addWordBuffer.length in 2..PhraseLexicon.MAX_MANUAL_LEN) {
+                confirmAddWordBuffer()
+                return
+            }
+            refreshUi(outcome)
+            return
+        }
+
         val ic = currentInputConnection
         if (ic != null) {
             if (outcome.deleteLastChar) {
@@ -522,6 +773,33 @@ class GraffitiInputMethodService : InputMethodService() {
             btn.background = roundedBg(if (active) "#0284C7" else "#1F2630", if (active) "#38BDF8" else "#2E3745")
         }
 
+        // Add-Word Bar & +詞 button state
+        addWordBar.visibility = if (addWordMode) View.VISIBLE else View.GONE
+        if (addWordMode) {
+            val buf = addWordBuffer.toString()
+            if (buf.isEmpty()) {
+                addWordPreviewView.text = if (addWordQuickPicks.isNotEmpty()) {
+                    "點下方快選詞，或直接手寫新詞 (2–8字)"
+                } else {
+                    "請手寫輸入新詞 (2–8字)，完成按「✓ 加入」"
+                }
+                addWordPreviewView.setTextColor(Color.parseColor("#94A3B8"))
+            } else {
+                addWordPreviewView.text = "「$buf」 (${buf.length}/${PhraseLexicon.MAX_MANUAL_LEN})"
+                addWordPreviewView.setTextColor(Color.WHITE)
+            }
+            val canConfirm = buf.length in 2..PhraseLexicon.MAX_MANUAL_LEN
+            addWordConfirmBtn.isEnabled = canConfirm
+            addWordConfirmBtn.alpha = if (canConfirm) 1f else 0.45f
+            addWordBtn.text = "退出"
+            addWordBtn.setTextColor(Color.WHITE)
+            addWordBtn.background = roundedBg("#059669", "#34D399")
+        } else {
+            addWordBtn.text = "+詞"
+            addWordBtn.setTextColor(Color.parseColor("#34D399"))
+            addWordBtn.background = roundedBg("#162421", "#2D6A57")
+        }
+
         writingPad.hudModeText = when (m) {
             InputMode.ENGLISH -> "英文 Graffiti 1"
             InputMode.NUMBER -> "數字 Graffiti 1"
@@ -548,6 +826,9 @@ class GraffitiInputMethodService : InputMethodService() {
         }
 
         val stateHints = ArrayList<String>()
+        if (addWordMode) {
+            stateHints.add("✚ 加詞模式中")
+        }
         if (m == InputMode.ENGLISH) {
             if (controller.shiftState == 1) stateHints.add("⇧ 大寫 (單次)")
             if (controller.shiftState == 2) stateHints.add("⇪ CAPS 鎖定")
@@ -562,12 +843,12 @@ class GraffitiInputMethodService : InputMethodService() {
         }
         writingPad.hudStateText = stateHints.joinToString(" • ")
 
-        shiftBtn.text = if (controller.shiftState == 2) "⇪" else "⇧"
+        shiftBtn.shiftState = controller.shiftState
         shiftBtn.background = roundedBg(
             if (controller.shiftState > 0) "#163A59" else "#1F2630",
             if (controller.shiftState > 0) "#38BDF8" else "#2E3745"
         )
-        punctBtn.text = if (m.isChineseMode()) "。" else "."
+        punctBtn.iconType = if (m.isChineseMode()) ActionKeyView.IconType.PUNCT_ZH else ActionKeyView.IconType.PUNCT_EN
         punctBtn.background = roundedBg(
             if (controller.punctShift) "#163A59" else "#1F2630",
             if (controller.punctShift) "#38BDF8" else "#2E3745"
@@ -581,29 +862,66 @@ class GraffitiInputMethodService : InputMethodService() {
             composingView.visibility = View.GONE
         }
 
-        // Candidate strip
+        // Candidate strip (normal candidates, OR add-word quick picks, OR brief confirmation banner)
         candidateContainer.removeAllViews()
-        for ((idx, item) in outcome.candidates.withIndex()) {
-            val btn = Button(this).apply {
-                text = if (item.sub.isNotEmpty()) "${item.text}${item.sub}" else item.text
-                textSize = 15f
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                background = roundedBg(
-                    if (idx == 0) "#163A59" else "#1F2630",
-                    if (idx == 0) "#38BDF8" else "#2E3745"
-                )
-                minimumWidth = 0
-                minWidth = dp(40)
-                minimumHeight = 0
-                minHeight = dp(32)
-                setPadding(dp(10), dp(2), dp(10), dp(2))
-                setOnClickListener { applyOutcome(controller.pickCandidate(item.index)) }
+        if (outcome.candidates.isNotEmpty()) {
+            for ((idx, item) in outcome.candidates.withIndex()) {
+                val btn = Button(this).apply {
+                    text = if (item.sub.isNotEmpty()) "${item.text}${item.sub}" else item.text
+                    textSize = 15f
+                    isAllCaps = false
+                    setTextColor(Color.WHITE)
+                    background = roundedBg(
+                        if (idx == 0) "#163A59" else "#1F2630",
+                        if (idx == 0) "#38BDF8" else "#2E3745"
+                    )
+                    minimumWidth = 0
+                    minWidth = dp(40)
+                    minimumHeight = 0
+                    minHeight = dp(32)
+                    setPadding(dp(10), dp(2), dp(10), dp(2))
+                    setOnClickListener { applyOutcome(controller.pickCandidate(item.index)) }
+                }
+                candidateContainer.addView(btn, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(34)
+                ).apply { marginEnd = dp(5) })
             }
-            candidateContainer.addView(btn, LinearLayout.LayoutParams(
+        } else if (addWordMode && addWordBuffer.isEmpty() && addWordQuickPicks.isNotEmpty()) {
+            for (phrase in addWordQuickPicks) {
+                val btn = Button(this).apply {
+                    text = "+$phrase"
+                    textSize = 14f
+                    isAllCaps = false
+                    setTextColor(Color.parseColor("#A7F3D0"))
+                    background = roundedBg("#0F2D25", "#34D399")
+                    minimumWidth = 0
+                    minWidth = dp(44)
+                    minimumHeight = 0
+                    minHeight = dp(32)
+                    setPadding(dp(10), dp(2), dp(10), dp(2))
+                    setOnClickListener {
+                        exitAddWordMode(refresh = false)
+                        saveManualPhrase(phrase)
+                    }
+                }
+                candidateContainer.addView(btn, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(34)
+                ).apply { marginEnd = dp(5) })
+            }
+        } else if (!addWordStatusBanner.isNullOrEmpty()) {
+            val banner = TextView(this).apply {
+                text = addWordStatusBanner
+                textSize = 13.5f
+                setTextColor(Color.parseColor("#6EE7B7"))
+                background = roundedBg("#0F2D25", "#34D399")
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            }
+            candidateContainer.addView(banner, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(34)
-            ).apply { marginEnd = dp(5) })
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
         }
 
         // Disambiguation chips

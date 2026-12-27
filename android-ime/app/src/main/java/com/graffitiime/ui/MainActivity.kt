@@ -451,9 +451,10 @@ class MainActivity : AppCompatActivity() {
             "目前使用內建測試範例表（請匯入合法持有的 liu.cin / boshiamy.cin）"
         }
         val learnedCount = db.userPhraseCount()
+        val manualCount = db.manualPhraseCount()
         db.close()
         cinStatusText.text = cinText
-        learnedPhraseStatusText.text = "個人慣用詞學習紀錄：共 $learnedCount 筆（自動優先推薦常用字詞）"
+        learnedPhraseStatusText.text = "個人慣用詞庫：共 $learnedCount 筆（含手動加詞 $manualCount 筆，蝦／注／拼共用）"
     }
 
     private fun makeCard(title: String): LinearLayout {

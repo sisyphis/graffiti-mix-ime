@@ -11,8 +11,8 @@ android {
         applicationId = "com.graffitiime"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10002
-        versionName = (project.findProperty("versionName") as String?) ?: "1.0.2"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10003
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.3"
     }
 
     signingConfigs {

@@ -112,7 +112,12 @@ class BoshiamyEngine(
         private const val MAX_SINGLE_LEN = 5
         private const val MAX_CONTINUOUS_LEN = 32
         private const val BEAM_WIDTH = 16
+        private const val PHRASE_SUFFIX_MAX = PhraseLexicon.MAX_MANUAL_LEN
     }
+
+    /** True for 一~十 numeral-only chains (len >= 2) that the user has NOT manually added. */
+    private fun isSuppressedNumeralChain(text: String): Boolean =
+        PhraseLexicon.isNumeralChain(text) && lexicon?.isManualPhrase(text) != true
 
     var continuousMode: Boolean = false
     var onPhraseCommitted: ((String) -> Unit)? = null
@@ -212,7 +217,7 @@ class BoshiamyEngine(
                     var matched = false
                     for (len in minOf(4, text.length - i) downTo 2) {
                         val sub = text.substring(i, i + len)
-                        if (lex.isKnownPhrase(sub)) {
+                        if (lex.isKnownPhrase(sub) && !isSuppressedNumeralChain(sub)) {
                             lex.recordUsage(sub)
                             onPhraseCommitted?.invoke(sub)
                             i += len
@@ -263,9 +268,13 @@ class BoshiamyEngine(
                         var bestPhraseBonus = 0.0
                         var bestPhraseLen = 0
                         if (lexicon != null && newText.length >= 2) {
-                            val maxP = minOf(4, newText.length)
+                            val maxP = minOf(PHRASE_SUFFIX_MAX, newText.length)
                             for (pLen in 2..maxP) {
                                 val suf = newText.substring(newText.length - pLen)
+                                // 一~十 are single-radical chars: chains like 三一一 / 二十十 / 四六六 are
+                                // almost always accidental splits of a real 3-code char (紐 / 萃 / 已),
+                                // so dictionary numeral phrases never earn a bonus here unless manually added.
+                                if (isSuppressedNumeralChain(suf)) continue
                                 val b = lexicon.getPhraseBonus(suf)
                                 if (b > bestPhraseBonus) {
                                     bestPhraseBonus = b
@@ -281,10 +290,17 @@ class BoshiamyEngine(
                         //   words (e.g. fwv+eei -> 匯出) decisively beat fragmented chains (爆要出 / 四五要一一後).
                         // - High-frequency grammatical particles (的/了/嗎/呢/吧/著/過/們) are exempt from the extra
                         //   1-code penalty so natural sentences like 夢想中的輸入法 stay intact.
+                        // - A 1-code numeral following another numeral pays an extra chain penalty (-1.5).
                         val charScore = (lexicon?.getCharScore(w) ?: 0.0) * 0.70
                         val isParticle = w.length == 1 && w[0] in "的了嗎呢吧著過們"
                         val singleCodePenalty = if (codeLen == 1 && bestPhraseBonus <= 0.0 && !isParticle) -0.65 else 0.0
-                        val stepScore = codeLen * 1.05 - 2.10 + singleCodePenalty - idx * 0.55 + charScore + bestPhraseBonus
+                        val numeralChainPenalty = if (
+                            codeLen == 1 && bestPhraseBonus <= 0.0 &&
+                            w.length == 1 && w[0] in PhraseLexicon.CHINESE_NUMERALS &&
+                            hyp.text.isNotEmpty() && hyp.text.last() in PhraseLexicon.CHINESE_NUMERALS
+                        ) -1.5 else 0.0
+                        val stepScore = codeLen * 1.05 - 2.10 + singleCodePenalty + numeralChainPenalty -
+                            idx * 0.55 + charScore + bestPhraseBonus
                         val totalScore = hyp.score + stepScore
                         val newCovered = if (bestPhraseLen > 0) {
                             minOf(newText.length, hyp.phraseCoveredChars + bestPhraseLen)
@@ -314,6 +330,7 @@ class BoshiamyEngine(
     }
 
     private fun isFragmentedNoise(hyp: BeamHyp, bufferLen: Int): Boolean {
+        if (isSuppressedNumeralChain(hyp.text)) return true
         if (hyp.text.length < 3) return false
         val avgCodeLen = bufferLen.toDouble() / hyp.text.length
         val phraseCoverage = hyp.phraseCoveredChars.toDouble() / hyp.text.length
@@ -432,7 +449,7 @@ class BoshiamyEngine(
                 val hyps = dp[endPos]
                 if (hyps.isEmpty()) continue
                 for (h in hyps.take(2)) {
-                    if (h.text.length >= 2 && h.matchedPhrase && seen.add(h.text)) {
+                    if (h.text.length >= 2 && h.matchedPhrase && !isSuppressedNumeralChain(h.text) && seen.add(h.text)) {
                         results.add(BoshiamyCandidate(h.text, buffer.substring(0, endPos), exact = true, consumeLength = endPos))
                         if (results.size >= limit) return results
                     }

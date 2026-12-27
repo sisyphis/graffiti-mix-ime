@@ -132,6 +132,33 @@ class PinyinComposer(
         phrasesByPinyin = phraseBuckets
     }
 
+    // Manual (user-added) phrase index: toneless pinyin key -> phrases
+    private var indexedManualVersion = -1
+    private val manualByPinyin = HashMap<String, MutableList<String>>()
+
+    private fun ensureManualIndex() {
+        if (indexedManualVersion == lexicon.manualVersion) return
+        indexedManualVersion = lexicon.manualVersion
+        manualByPinyin.clear()
+        for (p in lexicon.manualPhraseList()) {
+            for (reading in lexicon.bopomofoReadingsOf(p)) {
+                val py = reading.map { bopomofoToPinyin(it) }
+                if (py.any { it == null }) continue
+                val key = py.joinToString(" ")
+                val list = manualByPinyin.getOrPut(key) { ArrayList() }
+                if (p !in list) list.add(p)
+            }
+        }
+    }
+
+    private fun phrasesForKey(key: String): List<String> {
+        val manual = manualByPinyin[key]
+        val dict = phrasesByPinyin[key]
+        if (manual == null) return dict.orEmpty()
+        if (dict == null) return manual
+        return (manual + dict).distinct()
+    }
+
     fun hasBuffer(): Boolean = buffer.isNotEmpty()
 
     fun clear() {
@@ -264,13 +291,15 @@ class PinyinComposer(
         val seen = HashSet<String>()
 
         val completeTokens = tokens.takeWhile { it.isComplete }
+        ensureManualIndex()
 
-        // 1. Multi-syllable phrases matching from start (longest first, up to 4 syllables)
-        val maxPhraseSyl = min(completeTokens.size, 4)
+        // 1. Multi-syllable phrases matching from start (longest first, up to 8 syllables for manual phrases)
+        val maxPhraseSyl = min(completeTokens.size, PhraseLexicon.MAX_MANUAL_LEN)
         for (count in maxPhraseSyl downTo 2) {
             val key = completeTokens.subList(0, count).joinToString(" ") { it.text }
             val consume = completeTokens[count - 1].endIdx
-            val pList = phrasesByPinyin[key] ?: continue
+            val pList = phrasesForKey(key)
+            if (pList.isEmpty()) continue
             val sorted = pList.sortedByDescending { lexicon.getPhraseBonus(it) }
             for (p in sorted) {
                 if (seen.add(p)) {
@@ -338,11 +367,12 @@ class PinyinComposer(
 
         for (i in 0 until n) {
             val cur = dp[i] ?: continue
-            // Try phrases of length 2..4
-            val maxL = min(4, n - i)
+            // Try phrases of length 2..8 (dictionary phrases are <= 4; manual phrases may be longer)
+            val maxL = min(PhraseLexicon.MAX_MANUAL_LEN, n - i)
             for (l in maxL downTo 2) {
                 val key = tokens.subList(i, i + l).joinToString(" ") { it.text }
-                val pList = phrasesByPinyin[key] ?: continue
+                val pList = phrasesForKey(key)
+                if (pList.isEmpty()) continue
                 val bestP = pList.maxByOrNull { lexicon.getPhraseBonus(it) } ?: continue
                 val sc = cur.score + lexicon.getPhraseBonus(bestP) + 2.0 * l
                 val prev = dp[i + l]
