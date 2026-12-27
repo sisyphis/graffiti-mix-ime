@@ -82,11 +82,43 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
         })
         root.addView(TextView(this).apply {
-            text = "Palm OS Graffiti 1 • 嘸蝦米連打 • 手寫注音 • 漢語拼音 • 符號表"
+            text = "Palm OS Graffiti • 嘸蝦米連打 • 手寫拼音 •"
             textSize = 13f
             setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(4), 0, dp(16))
+            setPadding(0, dp(4), 0, 0)
         })
+        val rawVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val versionLabel = when {
+            rawVersion.isEmpty() -> ""
+            rawVersion.first().isDigit() -> "v$rawVersion"
+            else -> rawVersion
+        }
+        val headerRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(16))
+        }
+        headerRow2.addView(TextView(this).apply {
+            text = "注音 • 符號表"
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (versionLabel.isNotEmpty()) {
+            headerRow2.addView(TextView(this).apply {
+                text = versionLabel
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#6E7681"))
+                gravity = Gravity.END
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        root.addView(headerRow2)
 
         // Card 1: Setup Wizard
         val setupCard = makeCard("1. 啟用與切換輸入法")
@@ -123,7 +155,7 @@ class MainActivity : AppCompatActivity() {
         toolsCard.addView(makeActionButton("📂 匯入我的嘸蝦米 .cin 字根表") {
             startActivity(Intent(this, CinImportActivity::class.java))
         })
-        toolsCard.addView(makeActionButton("📖 檢視 Graffiti 與注音手寫筆畫圖卡") {
+        toolsCard.addView(makeActionButton("📖 檢視 Graffiti 筆畫圖卡") {
             startActivity(Intent(this, StrokeGuideActivity::class.java))
         })
         root.addView(toolsCard)
@@ -190,45 +222,6 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(10) })
-
-        val currentTimeout = ImePrefs.bopomofoTimeoutMs(this).toInt()
-        val timeoutLabel = TextView(this).apply {
-            text = "注音多筆畫停頓時間：$currentTimeout ms"
-            textSize = 13.5f
-            setTextColor(Color.parseColor("#E6EDF3"))
-        }
-        prefCard.addView(timeoutLabel)
-
-        val seekBar = SeekBar(this).apply {
-            max = 620 // 180..800
-            progress = (currentTimeout - 180).coerceIn(0, 620)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val ms = 180 + p
-                    timeoutLabel.text = "注音多筆畫停頓時間：$ms ms"
-                    prefs.edit().putInt(ImePrefs.KEY_BOPOMOFO_TIMEOUT, ms).apply()
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        prefCard.addView(seekBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(4); bottomMargin = dp(10) })
-
-        val uniSwitch = Switch(this).apply {
-            text = "注音極速單筆模式（抬手立即辨識）"
-            setTextColor(Color.parseColor("#E6EDF3"))
-            isChecked = ImePrefs.unistrokeOnly(this@MainActivity)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(ImePrefs.KEY_UNISTROKE_ONLY, checked).apply()
-            }
-        }
-        prefCard.addView(uniSwitch, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
 
         val hapticSwitch = Switch(this).apply {
             text = "手寫完成與按鍵震動回饋"

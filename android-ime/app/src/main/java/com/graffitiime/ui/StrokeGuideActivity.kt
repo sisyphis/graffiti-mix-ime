@@ -111,9 +111,7 @@ class StrokeGuideActivity : AppCompatActivity() {
         val tabs = listOf(
             "letters" to "Graffiti 英",
             "numbers" to "Graffiti 數",
-            "punct" to "符號 / 指令",
-            "bpmf_multi" to "注音（多筆）",
-            "bpmf_uni" to "注音（單筆）"
+            "punct" to "符號 / 指令"
         )
         tabBar.removeAllViews()
         for ((id, label) in tabs) {
