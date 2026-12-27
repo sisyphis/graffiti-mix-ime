@@ -433,6 +433,15 @@ class GraffitiInputMethodService : InputMethodService() {
             Gravity.END
         ))
 
+        bopomofoKeyboardView = BopomofoKeyboardView(
+            context = this,
+            onKeyPressed = { sym ->
+                applyOutcome(controller.handleBopomofoKey(sym))
+            }
+        ).apply {
+            visibility = View.GONE
+        }
+
         symbolKeyboardView = SymbolKeyboardView(
             context = this,
             repository = symbolRepository,
@@ -447,6 +456,10 @@ class GraffitiInputMethodService : InputMethodService() {
         }
 
         bodyContainer.addView(padWrapper, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        bodyContainer.addView(bopomofoKeyboardView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
