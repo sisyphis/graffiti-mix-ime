@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -45,7 +46,6 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var addWordBtn: Button
     private lateinit var modeBar: LinearLayout
     private lateinit var composingRow: LinearLayout
-    private lateinit var composingScroll: HorizontalScrollView
     private lateinit var composingView: TextView
     private lateinit var candidateContainer: LinearLayout
     private lateinit var disambigContainer: LinearLayout
@@ -308,24 +308,24 @@ class GraffitiInputMethodService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#0B1017"))
-            setPadding(dp(8), dp(2), dp(8), dp(1))
-            visibility = View.GONE
+            setPadding(dp(10), dp(1), dp(10), dp(1))
         }
         composingView = TextView(this).apply {
-            textSize = 12.5f
+            textSize = 13f
             maxLines = 1
             isSingleLine = true
+            includeFontPadding = false
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setTextColor(Color.parseColor("#38BDF8"))
-            setPadding(dp(2), dp(0), dp(2), dp(0))
         }
-        composingScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(composingView)
-        }
-        composingRow.addView(composingScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        composingRow.addView(composingView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
         candidateStrip.addView(composingRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
+            dp(24)
         ))
 
         val candidateRow = LinearLayout(this).apply {
@@ -895,14 +895,8 @@ class GraffitiInputMethodService : InputMethodService() {
             if (controller.punctShift) "#38BDF8" else "#2E3745"
         )
 
-        // Composing text (own thin row above candidates so long codes don't crowd the list)
-        if (outcome.composingText.isNotEmpty()) {
-            composingView.text = outcome.composingText
-            composingRow.visibility = View.VISIBLE
-            composingScroll.post { composingScroll.fullScroll(View.FOCUS_RIGHT) }
-        } else {
-            composingRow.visibility = View.GONE
-        }
+        // Composing text (fixed-height row so IME height never jumps when typing/committing)
+        composingView.text = outcome.composingText
 
         // Candidate strip (normal candidates, OR add-word quick picks, OR brief confirmation banner)
         candidateContainer.removeAllViews()
