@@ -274,14 +274,18 @@ class BoshiamyEngine(
         val text: String,
         val score: Double,
         val matchedPhrase: Boolean,
-        val phraseCoveredChars: Int,
-        val singleCodeCount: Int
-    )
+        val coveredMask: Long,
+        val singleCodeCount: Int,
+        val isWholeKnownPhrase: Boolean
+    ) {
+        val phraseCoveredChars: Int get() = java.lang.Long.bitCount(coveredMask)
+        val fullCoverage: Boolean get() = text.isNotEmpty() && phraseCoveredChars >= text.length
+    }
 
     private fun runBeamSegmentation(buf: String): Array<List<BeamHyp>> {
         val n = buf.length
         val dp = Array<List<BeamHyp>>(n + 1) { emptyList() }
-        dp[0] = listOf(BeamHyp("", 0.0, false, 0, 0))
+        dp[0] = listOf(BeamHyp("", 0.0, false, 0L, 0, false))
 
         for (pos in 0 until n) {
             val prevHyps = dp[pos]
@@ -341,17 +345,24 @@ class BoshiamyEngine(
                         val stepScore = codeLen * 1.05 - 2.10 + singleCodePenalty + numeralChainPenalty -
                             idx * 0.55 + charScore + bestPhraseBonus
                         val totalScore = hyp.score + stepScore
-                        val newCovered = if (bestPhraseLen > 0) {
-                            minOf(newText.length, hyp.phraseCoveredChars + bestPhraseLen)
-                        } else {
-                            hyp.phraseCoveredChars
+                        var newMask = hyp.coveredMask
+                        if (bestPhraseLen > 0) {
+                            val start = newText.length - bestPhraseLen
+                            val end = minOf(newText.length, 63)
+                            for (bit in start until end) {
+                                newMask = newMask or (1L shl bit)
+                            }
                         }
+                        val wholeKnown = newText.length >= 2 &&
+                            lexicon?.isKnownPhrase(newText) == true &&
+                            !isSuppressedNumeralChain(newText)
                         val cand = BeamHyp(
                             text = newText,
                             score = totalScore,
                             matchedPhrase = hyp.matchedPhrase || bestPhraseBonus > 0.0,
-                            phraseCoveredChars = newCovered,
-                            singleCodeCount = hyp.singleCodeCount + if (codeLen == 1) 1 else 0
+                            coveredMask = newMask,
+                            singleCodeCount = hyp.singleCodeCount + if (codeLen == 1) 1 else 0,
+                            isWholeKnownPhrase = wholeKnown
                         )
                         val old = bucket[newText]
                         if (old == null || cand.score > old.score) {
@@ -423,14 +434,25 @@ class BoshiamyEngine(
         }
         val compactNonPhraseFull = meaningfulFull.filter { it !in phraseFull }
 
+        fun isAccidentalAllSingle(h: BeamHyp): Boolean =
+            h.singleCodeCount >= h.text.length && lexicon?.isManualPhrase(h.text) != true
+
+        // Tiered ordering (within each tier, descending beam score is preserved):
+        // 1. Whole-phrase match in lexicon/manual phrases
+        // 2. 100% actually covered by known phrases with no orphan chars (e.g. 高度+降低 > 高度入少有一)
+        // 3. Partial phrase coverage (>= 50%)
+        // 4. Compact non-phrase segmentations (e.g. fwv+eei -> 匯出)
+        val wholePhraseTier = phraseFull.filter { it.isWholeKnownPhrase && !isAccidentalAllSingle(it) }
+        val fullCoverageTier = phraseFull.filter { it !in wholePhraseTier && it.fullCoverage && !isAccidentalAllSingle(it) }
+        val partialPhraseTier = phraseFull.filter { it !in wholePhraseTier && it !in fullCoverageTier }
+        val orderedFull = wholePhraseTier + fullCoverageTier + partialPhraseTier + compactNonPhraseFull
+
         // 1. If buffer itself has direct exact single-char match(es):
         if (directExact.isNotEmpty()) {
             // Promote strong multi-char phrase matches (e.g. "cid" -> "中的") ahead only when
             // the entire text is phrase-covered and not made solely of 1-code radicals (unless manually added)
-            for (h in phraseFull) {
-                val fullyCovered = h.phraseCoveredChars >= h.text.length
-                val notAllSingleCode = h.singleCodeCount < h.text.length || lexicon?.isManualPhrase(h.text) == true
-                if (h.text.length >= 2 && fullyCovered && notAllSingleCode && seen.add(h.text)) {
+            for (h in wholePhraseTier + fullCoverageTier) {
+                if (h.text.length >= 2 && seen.add(h.text)) {
                     results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                     if (results.size >= 2) break
                 }
@@ -444,9 +466,9 @@ class BoshiamyEngine(
             }
         }
 
-        // 2. Full-buffer phrase-backed segmentations first, then compact non-phrase segmentations (e.g. fwv+eei -> 匯出)
+        // 2. Full-buffer tiered segmentations
         var addedFull = 0
-        for (h in phraseFull + compactNonPhraseFull) {
+        for (h in orderedFull) {
             if (seen.add(h.text)) {
                 results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                 addedFull++

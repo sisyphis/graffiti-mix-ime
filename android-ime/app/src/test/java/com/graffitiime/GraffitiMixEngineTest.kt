@@ -632,4 +632,31 @@ class GraffitiMixEngineTest {
         assertTrue("Expected combined phrase 甲乙丙 to be learned via ldChain", committed.contains("甲乙丙"))
         assertTrue("Expected 甲乙丙 to be recorded in PhraseLexicon", lexicon.getUserCount("甲乙丙") >= 1)
     }
+
+    @Test
+    fun testBoshiamyTieredCoverageRanking() {
+        val cin = """
+            %ename testtier
+            %cname 測試分級排序
+            %chardef begin
+            lo 高
+            nolr 度
+            ubp 降
+            spxe 低
+            u 入
+            bp 少
+            sp 有
+            e 一
+            %chardef end
+        """.trimIndent()
+        val lexicon = PhraseLexicon(dictJson)
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(cin)), lexicon).apply {
+            continuousMode = true
+        }
+
+        // lonolrubpspxe -> 高度降低 (4/4 = 100% covered) must beat 高度入少有一 (4/6 = 66.7% covered)
+        for (c in "lonolrubpspxe") engine.appendChar(c.toString())
+        val cands = engine.getCandidates()
+        assertEquals("高度降低", cands.first().text)
+    }
 }

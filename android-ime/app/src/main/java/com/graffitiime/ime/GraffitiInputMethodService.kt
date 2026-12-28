@@ -311,7 +311,7 @@ class GraffitiInputMethodService : InputMethodService() {
             setPadding(dp(10), dp(1), dp(10), dp(1))
         }
         composingView = TextView(this).apply {
-            textSize = 13f
+            textSize = 11.5f
             maxLines = 1
             isSingleLine = true
             includeFontPadding = false
@@ -325,7 +325,7 @@ class GraffitiInputMethodService : InputMethodService() {
         ))
         candidateStrip.addView(composingRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(24)
+            dp(18)
         ))
 
         val candidateRow = LinearLayout(this).apply {
@@ -489,14 +489,14 @@ class GraffitiInputMethodService : InputMethodService() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        rootView.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(235)))
+        rootView.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(207)))
 
         // 4. Bottom Action Bar (uniform vector-icon keys with baseline alignment disabled & safe bottom clearance)
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isBaselineAligned = false
-            setPadding(dp(56), dp(6), dp(56), dp(12))
+            setPadding(dp(56), dp(4), dp(56), dp(8))
             setBackgroundColor(Color.parseColor("#0D1219"))
         }
 
@@ -599,7 +599,7 @@ class GraffitiInputMethodService : InputMethodService() {
         return ActionKeyView(this, iconType).apply {
             contentDescription = contentDesc
             background = roundedBg(if (primary) "#0284C7" else "#1F2630", if (primary) "#38BDF8" else "#2E3745")
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), weight).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(28), weight).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 marginStart = dp(3)
                 marginEnd = dp(3)
@@ -972,7 +972,7 @@ class GraffitiInputMethodService : InputMethodService() {
             for ((idx, label) in outcome.disambigChips.withIndex()) {
                 val chip = Button(this).apply {
                     text = label
-                    textSize = 13f
+                    textSize = 12f
                     isAllCaps = false
                     setTextColor(Color.parseColor("#FBBF24"))
                     background = roundedBg(
@@ -980,16 +980,16 @@ class GraffitiInputMethodService : InputMethodService() {
                         if (idx == 0) "#FBBF24" else "#475569"
                     )
                     minimumWidth = 0
-                    minWidth = dp(32)
+                    minWidth = dp(24)
                     minimumHeight = 0
-                    minHeight = dp(30)
-                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                    minHeight = dp(28)
+                    setPadding(dp(4), dp(1), dp(4), dp(1))
                     setOnClickListener { applyOutcome(controller.swapDisambiguation(idx)) }
                 }
                 disambigContainer.addView(chip, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(32)
-                ).apply { marginStart = dp(3) })
+                    dp(30)
+                ).apply { marginStart = dp(2) })
             }
         } else {
             disambigContainer.visibility = View.GONE
