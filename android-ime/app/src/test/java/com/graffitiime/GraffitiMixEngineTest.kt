@@ -540,4 +540,96 @@ class GraffitiMixEngineTest {
         val gGuide = graffitiRec.letterGuides.first { it.label == "G" }.primaryStroke
         assertEquals("G", graffitiRec.recognize(gGuide, GraffitiMode.ENGLISH)?.label)
     }
+
+    @Test
+    fun testShortLeftLegHAndVUTailSeparation() {
+        // 1. Short left leg 'h' (left stem stops mid-way, arches up, right leg drops to bottom)
+        val hShortLeft = listOf(
+            Pt(24.0, 22.0), Pt(24.0, 42.0), Pt(24.0, 60.0),
+            Pt(26.0, 48.0), Pt(36.0, 36.0), Pt(54.0, 34.0), Pt(72.0, 40.0),
+            Pt(76.0, 62.0), Pt(76.0, 88.0)
+        )
+        assertEquals("H", graffitiRec.recognize(hShortLeft, GraffitiMode.ENGLISH)?.label)
+
+        // Ensure L and N are not misclassified as H
+        val lGuide = graffitiRec.letterGuides.first { it.label == "L" }.primaryStroke
+        val nGuide = graffitiRec.letterGuides.first { it.label == "N" }.primaryStroke
+        assertEquals("L", graffitiRec.recognize(lGuide, GraffitiMode.ENGLISH)?.label)
+        assertEquals("N", graffitiRec.recognize(nGuide, GraffitiMode.ENGLISH)?.label)
+
+        // 2. V (tail-only standard) vs U (no rightward horizontal tail)
+        val vGuide = graffitiRec.letterGuides.first { it.label == "V" }.primaryStroke
+        assertEquals("V", graffitiRec.recognize(vGuide, GraffitiMode.ENGLISH)?.label)
+
+        val vHandTail = listOf(
+            Pt(18.0, 18.0), Pt(30.0, 50.0), Pt(46.0, 84.0),
+            Pt(60.0, 48.0), Pt(72.0, 18.0), Pt(92.0, 20.0)
+        )
+        assertEquals("V", graffitiRec.recognize(vHandTail, GraffitiMode.ENGLISH)?.label)
+
+        val uGuide = graffitiRec.letterGuides.first { it.label == "U" }.primaryStroke
+        assertEquals("U", graffitiRec.recognize(uGuide, GraffitiMode.ENGLISH)?.label)
+
+        // Slightly pointy U without rightward tail should still be U, not V
+        val uPointyNoTail = listOf(
+            Pt(20.0, 16.0), Pt(28.0, 56.0), Pt(48.0, 86.0),
+            Pt(70.0, 56.0), Pt(80.0, 16.0)
+        )
+        assertEquals("U", graffitiRec.recognize(uPointyNoTail, GraffitiMode.ENGLISH)?.label)
+    }
+
+    @Test
+    fun testBoshiamyCandidateKindsAndLdChainLearning() {
+        val cin = """
+            %ename testld
+            %cname 測試連打學習
+            %chardef begin
+            ab 甲
+            cd 乙
+            ef 丙
+            abcd 丁
+            %chardef end
+        """.trimIndent()
+        val lexicon = PhraseLexicon(dictJson)
+        val committed = mutableListOf<String>()
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(cin)), lexicon).apply {
+            continuousMode = true
+            onPhraseCommitted = { committed.add(it) }
+        }
+
+        // Single exact code -> EXACT
+        engine.appendChar("a")
+        engine.appendChar("b")
+        assertEquals(BoshiamyCandidateKind.EXACT, engine.getCandidates().first().kind)
+        // Prefix candidate -> PREFIX
+        assertTrue(engine.getCandidates().any { it.kind == BoshiamyCandidateKind.PREFIX && it.text == "丁" })
+
+        // Continuous segmented typing: type "abcdef", commit partial "甲" (consumes "ab"), then "乙", then "丙"
+        engine.appendChar("c")
+        engine.appendChar("d")
+        engine.appendChar("e")
+        engine.appendChar("f")
+        val cands = engine.getCandidates()
+        assertTrue("Expected FULL_PHRASE candidate", cands.any { it.kind == BoshiamyCandidateKind.FULL_PHRASE })
+        val partialIdx = cands.indexOfFirst { it.kind == BoshiamyCandidateKind.PARTIAL && it.text == "甲" }
+        assertTrue("Expected PARTIAL candidate 甲", partialIdx >= 0)
+
+        assertEquals("甲", engine.commitCandidate(partialIdx))
+        assertEquals("cdef", engine.buffer)
+
+        val cands2 = engine.getCandidates()
+        val partialIdx2 = cands2.indexOfFirst { it.kind == BoshiamyCandidateKind.PARTIAL && it.text == "乙" }
+        assertTrue("Expected PARTIAL candidate 乙", partialIdx2 >= 0)
+        assertEquals("乙", engine.commitCandidate(partialIdx2))
+        assertEquals("ef", engine.buffer)
+
+        val cands3 = engine.getCandidates()
+        val lastIdx = cands3.indexOfFirst { it.text == "丙" }
+        assertTrue("Expected final candidate 丙", lastIdx >= 0)
+        assertEquals("丙", engine.commitCandidate(lastIdx))
+        assertEquals("", engine.buffer)
+
+        assertTrue("Expected combined phrase 甲乙丙 to be learned via ldChain", committed.contains("甲乙丙"))
+        assertTrue("Expected 甲乙丙 to be recorded in PhraseLexicon", lexicon.getUserCount("甲乙丙") >= 1)
+    }
 }

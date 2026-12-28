@@ -17,7 +17,8 @@ enum class InputMode(val shortLabel: String, val displayName: String) {
 data class CandidateItem(
     val text: String,
     val sub: String = "",
-    val index: Int
+    val index: Int,
+    val kind: BoshiamyCandidateKind = BoshiamyCandidateKind.EXACT
 )
 
 data class ImeActionOutcome(
@@ -378,7 +379,8 @@ class ImeStateController(
                 CandidateItem(
                     text = c.text,
                     sub = if (c.exact) "" else c.code.removePrefix(boshiamyEngine.buffer),
-                    index = idx
+                    index = idx,
+                    kind = c.kind
                 )
             }
             InputMode.BOPOMOFO -> bopomofoComposer.getCandidates().mapIndexed { idx, c ->

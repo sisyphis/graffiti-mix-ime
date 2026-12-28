@@ -12,11 +12,23 @@ data class ParsedCin(
     val entryCount: Int
 )
 
+enum class BoshiamyCandidateKind {
+    /** Exact single-code match consuming the whole buffer. */
+    EXACT,
+    /** Continuous-typing multi-word segmentation consuming the whole buffer. */
+    FULL_PHRASE,
+    /** Partial prefix match consuming only the front portion of the buffer. */
+    PARTIAL,
+    /** Prefix/completion prediction (code longer than buffer). */
+    PREFIX
+}
+
 data class BoshiamyCandidate(
     val text: String,
     val code: String,
     val exact: Boolean,
-    val consumeLength: Int = code.length
+    val consumeLength: Int = code.length,
+    val kind: BoshiamyCandidateKind = if (exact) BoshiamyCandidateKind.EXACT else BoshiamyCandidateKind.PREFIX
 )
 
 interface BoshiamyStore {
@@ -126,6 +138,8 @@ class BoshiamyEngine(
         private set
 
     private val exactCache = HashMap<String, List<String>>()
+    /** Accumulates pieces chosen during segmented continuous typing until the buffer clears. */
+    private val ldChain = ArrayList<String>()
 
     val tableName: String get() = store.cname
     val entryCount: Int get() = store.entryCount
@@ -135,6 +149,7 @@ class BoshiamyEngine(
             store = newStore
             exactCache.clear()
             buffer = ""
+            ldChain.clear()
         }
     }
 
@@ -144,6 +159,7 @@ class BoshiamyEngine(
 
     fun clear() {
         buffer = ""
+        ldChain.clear()
     }
 
     fun backspace(): Boolean {
@@ -172,6 +188,7 @@ class BoshiamyEngine(
             if (exactNow.size >= 2 && getExactCached(withV).isEmpty() && !store.hasPrefix(withV)) {
                 val chosen = exactNow[1]
                 buffer = ""
+                ldChain.clear()
                 recordCommitted(chosen)
                 return chosen
             }
@@ -189,6 +206,7 @@ class BoshiamyEngine(
         if (cands.isEmpty()) {
             val raw = buffer
             buffer = ""
+            ldChain.clear()
             return raw
         }
         return commitCandidate(0)
@@ -201,6 +219,27 @@ class BoshiamyEngine(
         val consume = chosen.consumeLength.coerceIn(0, buffer.length)
         buffer = if (consume >= buffer.length) "" else buffer.substring(consume)
         recordCommitted(chosen.text)
+
+        if (continuousMode) {
+            if (buffer.isNotEmpty()) {
+                val currentLen = ldChain.sumOf { it.length } + chosen.text.length
+                if (currentLen <= 6) {
+                    ldChain.add(chosen.text)
+                } else {
+                    ldChain.clear()
+                }
+            } else if (ldChain.isNotEmpty()) {
+                val combined = ldChain.joinToString("") + chosen.text
+                ldChain.clear()
+                if (combined.length in 2..6 && !isSuppressedNumeralChain(combined)) {
+                    lexicon?.recordUsage(combined)
+                    onPhraseCommitted?.invoke(combined)
+                }
+            }
+        } else {
+            ldChain.clear()
+        }
+
         return chosen.text
     }
 
@@ -392,14 +431,14 @@ class BoshiamyEngine(
                 val fullyCovered = h.phraseCoveredChars >= h.text.length
                 val notAllSingleCode = h.singleCodeCount < h.text.length || lexicon?.isManualPhrase(h.text) == true
                 if (h.text.length >= 2 && fullyCovered && notAllSingleCode && seen.add(h.text)) {
-                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
+                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                     if (results.size >= 2) break
                 }
             }
             // Add direct exact single-char matches
             for (w in directExact) {
                 if (seen.add(w)) {
-                    results.add(BoshiamyCandidate(w, buffer, exact = true, consumeLength = n))
+                    results.add(BoshiamyCandidate(w, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.EXACT))
                     if (results.size >= limit) return results
                 }
             }
@@ -409,7 +448,7 @@ class BoshiamyEngine(
         var addedFull = 0
         for (h in phraseFull + compactNonPhraseFull) {
             if (seen.add(h.text)) {
-                results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
+                results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                 addedFull++
                 if (results.size >= limit) return results
                 if (addedFull >= 4) break
@@ -429,7 +468,7 @@ class BoshiamyEngine(
                     for ((k, w) in tailPrefs) {
                         val combined = prefixText + w
                         if (seen.add(combined)) {
-                            results.add(BoshiamyCandidate(combined, buffer.substring(0, pos) + k, exact = false, consumeLength = n))
+                            results.add(BoshiamyCandidate(combined, buffer.substring(0, pos) + k, exact = false, consumeLength = n, kind = BoshiamyCandidateKind.PREFIX))
                             if (results.size >= limit) return results
                         }
                     }
@@ -442,7 +481,7 @@ class BoshiamyEngine(
         if (n <= MAX_SINGLE_LEN && results.size < limit) {
             for ((k, w) in store.getByPrefix(buffer, limit - results.size + 4)) {
                 if (seen.add(w)) {
-                    results.add(BoshiamyCandidate(w, k, exact = false, consumeLength = n))
+                    results.add(BoshiamyCandidate(w, k, exact = false, consumeLength = n, kind = BoshiamyCandidateKind.PREFIX))
                     if (results.size >= limit) return results
                 }
             }
@@ -456,7 +495,7 @@ class BoshiamyEngine(
                 if (hyps.isEmpty()) continue
                 for (h in hyps.take(2)) {
                     if (h.text.length >= 2 && h.matchedPhrase && !isSuppressedNumeralChain(h.text) && seen.add(h.text)) {
-                        results.add(BoshiamyCandidate(h.text, buffer.substring(0, endPos), exact = true, consumeLength = endPos))
+                        results.add(BoshiamyCandidate(h.text, buffer.substring(0, endPos), exact = true, consumeLength = endPos, kind = BoshiamyCandidateKind.PARTIAL))
                         if (results.size >= limit) return results
                     }
                 }
@@ -465,7 +504,7 @@ class BoshiamyEngine(
                 val sub = buffer.substring(0, codeLen)
                 for (w in getExactCached(sub).take(3)) {
                     if (seen.add(w)) {
-                        results.add(BoshiamyCandidate(w, sub, exact = true, consumeLength = codeLen))
+                        results.add(BoshiamyCandidate(w, sub, exact = true, consumeLength = codeLen, kind = BoshiamyCandidateKind.PARTIAL))
                         if (results.size >= limit) return results
                     }
                 }
@@ -476,7 +515,7 @@ class BoshiamyEngine(
         if (results.isEmpty()) {
             for (h in fullHyps.take(2)) {
                 if (seen.add(h.text)) {
-                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n))
+                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                 }
             }
         }

@@ -263,8 +263,11 @@ class GraffitiRecognizer(jsonString: String) {
             }
         }
 
-        // 3. V vs Q: Q is a CCW loop that returns near its start point before extending a tail;
-        //    V starts top-left moving down-right to a sharp bottom vertex with no loop closure.
+        // 3. V vs Q & V vs U:
+        //    - Q is a CCW loop that returns near its start point before extending a tail.
+        //    - V (tail-only standard) starts top-left, goes down to a vertex, rises up-right,
+        //      and finishes with a rightward horizontal extension near the top.
+        //    - U ends moving upward without a rightward horizontal tail.
         var minLoopReturnDist = Double.POSITIVE_INFINITY
         val loopCheckStart = pts.size / 3
         val loopCheckEnd = (pts.size * 4) / 5
@@ -274,37 +277,70 @@ class GraffitiRecognizer(jsonString: String) {
         }
         val startsDownRight = first.x < -0.10 && first.y < -0.10 && norm.startDir.x > 0.02 && norm.startDir.y > 0.45
         val startsLeftwardLoop = norm.startDir.x < -0.15 && minLoopReturnDist < 0.30
+        val dippedLow = pts.any { it.y > 0.18 }
+        val startsTopLeftDown = first.x < -0.05 && first.y < -0.05 && norm.startDir.y > 0.40
+        val hasRightHorizTopTail = !startsLeftwardLoop && startsTopLeftDown && dippedLow &&
+            last.x > 0.15 && last.y < -0.05 &&
+            norm.endDir.x > 0.55 && kotlin.math.abs(norm.endDir.y) < 0.55
+        val endsUpwardNoTail = !startsLeftwardLoop && startsTopLeftDown && dippedLow &&
+            last.y < -0.05 && norm.endDir.y < -0.40 && norm.endDir.x < 0.45
+
         if (startsLeftwardLoop) {
             adjust("Q", -0.07)
             adjust("V", +0.14)
         } else if (startsDownRight && minLoopReturnDist > 0.34) {
-            adjust("V", -0.07)
+            if (hasRightHorizTopTail) {
+                adjust("V", -0.07)
+            }
             adjust("Q", +0.14)
         }
 
-        // 4. H vs I: a complete 'h' with a shorter or narrower right leg can still score close to 'I',
-        //    but 'h' has a left downstroke followed by an upward backtrack AND rightward arch.
-        if (norm.startDir.y > 0.55) {
+        if (hasRightHorizTopTail) {
+            adjust("V", -0.08)
+            adjust("U", +0.16)
+        } else if (endsUpwardNoTail) {
+            adjust("U", -0.07)
+            adjust("V", +0.14)
+        }
+
+        // 4. H vs I: handle both short right leg and short left leg 'h'.
+        //    Find the first local bottom turning point so a shorter left stem isn't
+        //    overshadowed by a longer right leg descending later in the stroke.
+        if (norm.startDir.y > 0.45) {
             val stemSearchEnd = (pts.size * 2) / 3
-            var stemBottomIdx = 0
-            var stemBottomY = pts[0].y
+            var runningMaxY = pts[0].y
+            var runningMaxIdx = 0
+            var stemBottomIdx = -1
             for (i in 1 until stemSearchEnd) {
-                if (pts[i].y > stemBottomY) {
-                    stemBottomY = pts[i].y
-                    stemBottomIdx = i
+                val y = pts[i].y
+                if (y > runningMaxY) {
+                    runningMaxY = y
+                    runningMaxIdx = i
+                } else if (runningMaxIdx >= 2 && runningMaxY - pts[0].y >= 0.20 && runningMaxY - y >= 0.12) {
+                    stemBottomIdx = runningMaxIdx
+                    break
                 }
             }
-            if (stemBottomIdx >= 2 && stemBottomIdx < pts.size - 4) {
+            if (stemBottomIdx < 0) {
+                stemBottomIdx = runningMaxIdx
+            }
+            if (stemBottomIdx in 2 until (pts.size - 4)) {
+                val stemBottomY = pts[stemBottomIdx].y
                 val stemBottomX = pts[stemBottomIdx].x
+                var archPeakIdx = stemBottomIdx
                 var archPeakY = stemBottomY
                 var maxXAfter = stemBottomX
                 for (i in (stemBottomIdx + 1) until pts.size) {
-                    if (pts[i].y < archPeakY) archPeakY = pts[i].y
+                    if (pts[i].y < archPeakY) {
+                        archPeakY = pts[i].y
+                        archPeakIdx = i
+                    }
                     if (pts[i].x > maxXAfter) maxXAfter = pts[i].x
                 }
                 val backtrackUp = stemBottomY - archPeakY
                 val rightExpand = maxXAfter - stemBottomX
-                if (backtrackUp >= 0.18 && rightExpand >= 0.25) {
+                val rightLegDrop = if (archPeakIdx < pts.size - 1) last.y - archPeakY else 0.0
+                if (backtrackUp >= 0.16 && rightExpand >= 0.25 && rightLegDrop >= 0.10) {
                     adjust("H", -0.09)
                     adjust("I", +0.16)
                 }

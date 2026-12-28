@@ -44,6 +44,8 @@ class GraffitiInputMethodService : InputMethodService() {
     private lateinit var addWordConfirmBtn: Button
     private lateinit var addWordBtn: Button
     private lateinit var modeBar: LinearLayout
+    private lateinit var composingRow: LinearLayout
+    private lateinit var composingScroll: HorizontalScrollView
     private lateinit var composingView: TextView
     private lateinit var candidateContainer: LinearLayout
     private lateinit var disambigContainer: LinearLayout
@@ -296,26 +298,42 @@ class GraffitiInputMethodService : InputMethodService() {
 
         rootView.addView(addWordBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
 
-        // 1. Candidate & Composing Strip
+        // 1. Two-row Composing & Candidate Strip (LIME-inspired: long codes stay above candidates)
         val candidateStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0D1219"))
+        }
+
+        composingRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0B1017"))
+            setPadding(dp(8), dp(2), dp(8), dp(1))
+            visibility = View.GONE
+        }
+        composingView = TextView(this).apply {
+            textSize = 12.5f
+            maxLines = 1
+            isSingleLine = true
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(dp(2), dp(0), dp(2), dp(0))
+        }
+        composingScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(composingView)
+        }
+        composingRow.addView(composingScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        candidateStrip.addView(composingRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val candidateRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isBaselineAligned = false
-            setBackgroundColor(Color.parseColor("#0D1219"))
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-
-        composingView = TextView(this).apply {
-            textSize = 15f
-            setTextColor(Color.parseColor("#38BDF8"))
-            background = roundedBg("#16283D", "#38BDF8")
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            visibility = View.GONE
-        }
-        candidateStrip.addView(composingView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(6) })
 
         candidateContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -325,14 +343,14 @@ class GraffitiInputMethodService : InputMethodService() {
             isHorizontalScrollBarEnabled = false
             addView(candidateContainer)
         }
-        candidateStrip.addView(candScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        candidateRow.addView(candScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         disambigContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
         }
-        candidateStrip.addView(disambigContainer, LinearLayout.LayoutParams(
+        candidateRow.addView(disambigContainer, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = dp(6) })
@@ -349,12 +367,16 @@ class GraffitiInputMethodService : InputMethodService() {
             setPadding(dp(8), dp(2), dp(8), dp(2))
             setOnClickListener { onAddWordButtonClicked() }
         }
-        candidateStrip.addView(addWordBtn, LinearLayout.LayoutParams(
+        candidateRow.addView(addWordBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             dp(32)
         ).apply { marginStart = dp(6) })
 
-        rootView.addView(candidateStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+        candidateStrip.addView(candidateRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)))
+        rootView.addView(candidateStrip, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         // 2. Mode Selector Strip (customizable order, short single-char labels: 英 / 數 / 蝦 / 注 / 拼 / 符)
         modeBar = LinearLayout(this).apply {
@@ -873,27 +895,33 @@ class GraffitiInputMethodService : InputMethodService() {
             if (controller.punctShift) "#38BDF8" else "#2E3745"
         )
 
-        // Composing text
+        // Composing text (own thin row above candidates so long codes don't crowd the list)
         if (outcome.composingText.isNotEmpty()) {
             composingView.text = outcome.composingText
-            composingView.visibility = View.VISIBLE
+            composingRow.visibility = View.VISIBLE
+            composingScroll.post { composingScroll.fullScroll(View.FOCUS_RIGHT) }
         } else {
-            composingView.visibility = View.GONE
+            composingRow.visibility = View.GONE
         }
 
         // Candidate strip (normal candidates, OR add-word quick picks, OR brief confirmation banner)
         candidateContainer.removeAllViews()
         if (outcome.candidates.isNotEmpty()) {
             for ((idx, item) in outcome.candidates.withIndex()) {
+                val (bgHex, borderHex, textHex) = when {
+                    idx == 0 -> Triple("#163A59", "#38BDF8", "#FFFFFF")
+                    item.kind == BoshiamyCandidateKind.FULL_PHRASE -> Triple("#0F2D33", "#2DD4BF", "#CCFBF1")
+                    item.kind == BoshiamyCandidateKind.PARTIAL -> Triple("#232018", "#B45309", "#FDE68A")
+                    item.kind == BoshiamyCandidateKind.PREFIX -> Triple("#191F27", "#2E3745", "#94A3B8")
+                    else -> Triple("#1F2630", "#2E3745", "#FFFFFF")
+                }
+                val labelText = if (item.sub.isNotEmpty()) "${item.text}${item.sub}" else item.text
                 val btn = Button(this).apply {
-                    text = if (item.sub.isNotEmpty()) "${item.text}${item.sub}" else item.text
+                    text = labelText
                     textSize = 15f
                     isAllCaps = false
-                    setTextColor(Color.WHITE)
-                    background = roundedBg(
-                        if (idx == 0) "#163A59" else "#1F2630",
-                        if (idx == 0) "#38BDF8" else "#2E3745"
-                    )
+                    setTextColor(Color.parseColor(textHex))
+                    background = roundedBg(bgHex, borderHex)
                     minimumWidth = 0
                     minWidth = dp(40)
                     minimumHeight = 0
