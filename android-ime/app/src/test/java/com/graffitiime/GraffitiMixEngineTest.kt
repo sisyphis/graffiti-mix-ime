@@ -504,4 +504,40 @@ class GraffitiMixEngineTest {
         assertEquals("十分", engine.getCandidates().first().text)
         engine.clear()
     }
+
+    @Test
+    fun testStylusRobustnessForSpaceHAndC() {
+        // 1. Wobbly / end-hooked horizontal swipes should stay SPACE / BACKSPACE (not 'M')
+        val spaceHook = listOf(
+            Pt(20.0, 100.0), Pt(50.0, 98.0), Pt(80.0, 99.0),
+            Pt(110.0, 100.0), Pt(140.0, 99.0), Pt(160.0, 102.0), Pt(150.0, 125.0)
+        )
+        val spaceWobble = listOf(
+            Pt(20.0, 100.0), Pt(30.0, 85.0), Pt(80.0, 100.0), Pt(130.0, 85.0), Pt(140.0, 100.0)
+        )
+        assertEquals("SPACE", graffitiRec.recognize(spaceHook, GraffitiMode.ENGLISH)?.label)
+        assertEquals("SPACE", graffitiRec.recognize(spaceWobble, GraffitiMode.ENGLISH)?.label)
+
+        val bsHook = spaceHook.map { Pt(200.0 - it.x, it.y) }
+        assertEquals("BACKSPACE", graffitiRec.recognize(bsHook, GraffitiMode.ENGLISH)?.label)
+
+        // 2. Complete 'h' with a shorter, narrower right leg should recognize as H (not I)
+        val hShort = listOf(
+            Pt(30.0, 10.0), Pt(30.0, 40.0), Pt(30.0, 70.0), Pt(30.0, 90.0),
+            Pt(30.0, 68.0), Pt(32.0, 54.0), Pt(42.0, 50.0), Pt(54.0, 53.0), Pt(56.0, 64.0)
+        )
+        assertEquals("H", graffitiRec.recognize(hShort, GraffitiMode.ENGLISH)?.label)
+
+        // 3. Slightly curled / jittery 'c' without an inward bar should recognize as C (not G),
+        //    while a real G with an inward bar still recognizes as G
+        val cCurl = listOf(
+            Pt(78.0, 24.0), Pt(62.0, 15.0), Pt(42.0, 15.0), Pt(26.0, 28.0),
+            Pt(20.0, 48.0), Pt(24.0, 68.0), Pt(38.0, 82.0), Pt(58.0, 84.0),
+            Pt(74.0, 76.0), Pt(82.0, 66.0), Pt(80.0, 58.0)
+        )
+        assertEquals("C", graffitiRec.recognize(cCurl, GraffitiMode.ENGLISH)?.label)
+
+        val gGuide = graffitiRec.letterGuides.first { it.label == "G" }.primaryStroke
+        assertEquals("G", graffitiRec.recognize(gGuide, GraffitiMode.ENGLISH)?.label)
+    }
 }

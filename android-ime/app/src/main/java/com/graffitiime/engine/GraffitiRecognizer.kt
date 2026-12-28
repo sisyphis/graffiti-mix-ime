@@ -100,8 +100,11 @@ class GraffitiRecognizer(jsonString: String) {
             }
         }
 
+        // Lightly smooth stylus jitter before line checks and template matching.
+        val pts = StrokeUtils.smoothStroke(rawPoints)
+
         // 2. Straight-line fast path for Graffiti 1 commands & directional lines
-        val line = StrokeUtils.straightLineInfo(rawPoints)
+        val line = StrokeUtils.straightLineInfo(pts)
         if (line.isStraight) {
             val a = line.angleDeg
             if (mode == GraffitiMode.PUNCTUATION) {
@@ -128,6 +131,20 @@ class GraffitiRecognizer(jsonString: String) {
             }
         }
 
+        // 2b. Flat horizontal swipe guard (stylus wobble or tiny end-hook can drop linearity below 0.88
+        //     and otherwise fall through into letter templates such as 'M').
+        if (mode != GraffitiMode.PUNCTUATION && line.straightDist >= 30.0 && line.linearity >= 0.65) {
+            val bb = StrokeUtils.boundingBox(pts)
+            val horizAspect = bb.width / kotlin.math.max(bb.height, 1.0)
+            if (horizAspect >= 3.5) {
+                val a = line.angleDeg
+                when {
+                    a in -25.0..25.0 -> return simpleResult(ResultType.COMMAND, "SPACE", 0.94)
+                    a >= 155.0 || a <= -155.0 -> return simpleResult(ResultType.COMMAND, "BACKSPACE", 0.94)
+                }
+            }
+        }
+
         // 3. Directional template matching
         val isLetterPool = mode == GraffitiMode.ENGLISH || mode == GraffitiMode.BOSHIAMY || mode == GraffitiMode.PINYIN
         val pool = when (mode) {
@@ -136,7 +153,7 @@ class GraffitiRecognizer(jsonString: String) {
             GraffitiMode.ENGLISH, GraffitiMode.BOSHIAMY, GraffitiMode.PINYIN -> letterTemplates
         }
 
-        val normInput = StrokeUtils.normalizeSingleStroke(rawPoints)
+        val normInput = StrokeUtils.normalizeSingleStroke(pts)
         val bestByLabel = HashMap<String, Double>()
         for (tpl in pool) {
             val d = StrokeUtils.singleStrokeDistance(normInput, tpl.norm)
@@ -263,6 +280,54 @@ class GraffitiRecognizer(jsonString: String) {
         } else if (startsDownRight && minLoopReturnDist > 0.34) {
             adjust("V", -0.07)
             adjust("Q", +0.14)
+        }
+
+        // 4. H vs I: a complete 'h' with a shorter or narrower right leg can still score close to 'I',
+        //    but 'h' has a left downstroke followed by an upward backtrack AND rightward arch.
+        if (norm.startDir.y > 0.55) {
+            val stemSearchEnd = (pts.size * 2) / 3
+            var stemBottomIdx = 0
+            var stemBottomY = pts[0].y
+            for (i in 1 until stemSearchEnd) {
+                if (pts[i].y > stemBottomY) {
+                    stemBottomY = pts[i].y
+                    stemBottomIdx = i
+                }
+            }
+            if (stemBottomIdx >= 2 && stemBottomIdx < pts.size - 4) {
+                val stemBottomX = pts[stemBottomIdx].x
+                var archPeakY = stemBottomY
+                var maxXAfter = stemBottomX
+                for (i in (stemBottomIdx + 1) until pts.size) {
+                    if (pts[i].y < archPeakY) archPeakY = pts[i].y
+                    if (pts[i].x > maxXAfter) maxXAfter = pts[i].x
+                }
+                val backtrackUp = stemBottomY - archPeakY
+                val rightExpand = maxXAfter - stemBottomX
+                if (backtrackUp >= 0.18 && rightExpand >= 0.25) {
+                    adjust("H", -0.09)
+                    adjust("I", +0.16)
+                }
+            }
+        }
+
+        // 5. C vs G: 'G' finishes with a distinct inward (leftward) bar reaching toward the center,
+        //    while a jittery 'C' ends on the right side without a real inward segment.
+        val isLeftArc = first.y < -0.15 && pts.any { it.x < -0.20 } && pts.any { it.y > 0.20 }
+        if (isLeftArc) {
+            val tailStart = (pts.size * 3) / 5
+            var maxTailX = Double.NEGATIVE_INFINITY
+            for (i in tailStart until pts.size) {
+                if (pts[i].x > maxTailX) maxTailX = pts[i].x
+            }
+            val inwardTravel = maxTailX - last.x
+            val hasGBar = inwardTravel >= 0.18 && norm.endDir.x < -0.35 && last.x < 0.22 && last.y in -0.25..0.38
+            if (hasGBar) {
+                adjust("G", -0.04)
+            } else if (last.x > 0.22 || inwardTravel < 0.14 || norm.endDir.x > -0.20) {
+                adjust("C", -0.05)
+                adjust("G", +0.14)
+            }
         }
     }
 

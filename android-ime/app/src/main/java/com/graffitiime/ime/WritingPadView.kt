@@ -116,10 +116,13 @@ class WritingPadView @JvmOverloads constructor(
     private val handler = Handler(Looper.getMainLooper())
     private val flushRunnable = Runnable { flushPendingBopomofo() }
 
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+
     fun cancelPendingStrokes() {
         handler.removeCallbacks(flushRunnable)
         pendingStrokes.clear()
         currentStroke.clear()
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         invalidate()
     }
 
@@ -133,14 +136,22 @@ class WritingPadView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 handler.removeCallbacks(flushRunnable)
+                activePointerId = event.getPointerId(0)
                 currentStroke.clear()
-                currentStroke.add(Pt(event.x.toDouble(), event.y.toDouble()))
+                currentStroke.add(Pt(event.getX(0).toDouble(), event.getY(0).toDouble()))
                 invalidate()
                 return true
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Ignore secondary finger / palm contacts while a stroke is already in progress.
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
-                val x = event.x.toDouble()
-                val y = event.y.toDouble()
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID) return true
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val x = event.getX(idx).toDouble()
+                val y = event.getY(idx).toDouble()
                 val last = currentStroke.lastOrNull()
                 if (last == null || hypot(x - last.x, y - last.y) >= dp(2f)) {
                     currentStroke.add(Pt(x, y))
@@ -148,19 +159,39 @@ class WritingPadView @JvmOverloads constructor(
                 }
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (currentStroke.isEmpty()) return true
-                val finished = currentStroke.toList()
-                currentStroke.clear()
-                if (hapticFeedbackEnabledPref) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedIdx = event.actionIndex
+                if (event.getPointerId(liftedIdx) == activePointerId) {
+                    finishActiveStroke()
                 }
-                handleFinishedStroke(finished)
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                finishActiveStroke()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                // Discard interrupted strokes (e.g. palm rejection or system edge gesture)
+                // so a half-drawn 'h' does not get recognized as 'I'.
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                currentStroke.clear()
                 invalidate()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun finishActiveStroke() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        if (currentStroke.isEmpty()) return
+        val finished = currentStroke.toList()
+        currentStroke.clear()
+        if (hapticFeedbackEnabledPref) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+        handleFinishedStroke(finished)
+        invalidate()
     }
 
     private fun handleFinishedStroke(stroke: List<Pt>) {

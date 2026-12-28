@@ -39,6 +39,33 @@ object StrokeUtils {
         return BoundingBox(minX, maxX, minY, maxY)
     }
 
+    /**
+     * Lightweight [0.25, 0.5, 0.25] moving-average smoothing to dampen stylus micro-jitter
+     * while preserving stroke start and end coordinates.
+     */
+    fun smoothStroke(rawPts: List<Pt>, passes: Int = 1): List<Pt> {
+        if (rawPts.size < 4 || passes <= 0) return rawPts
+        var cur = rawPts
+        repeat(passes) {
+            val next = ArrayList<Pt>(cur.size)
+            next.add(cur.first())
+            for (i in 1 until cur.size - 1) {
+                val p0 = cur[i - 1]
+                val p1 = cur[i]
+                val p2 = cur[i + 1]
+                next.add(
+                    Pt(
+                        p0.x * 0.25 + p1.x * 0.5 + p2.x * 0.25,
+                        p0.y * 0.25 + p1.y * 0.5 + p2.y * 0.25
+                    )
+                )
+            }
+            next.add(cur.last())
+            cur = next
+        }
+        return cur
+    }
+
     fun resample(rawPts: List<Pt>, n: Int = RESAMPLE_N): List<Pt> {
         if (rawPts.isEmpty()) return emptyList()
         if (rawPts.size == 1) return List(n) { rawPts[0] }
