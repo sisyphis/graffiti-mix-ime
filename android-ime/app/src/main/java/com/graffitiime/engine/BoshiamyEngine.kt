@@ -37,6 +37,7 @@ interface BoshiamyStore {
     fun getExact(code: String): List<String>
     fun getByPrefix(prefix: String, limit: Int): List<Pair<String, String>>
     fun hasPrefix(prefix: String): Boolean
+    fun findByPrefixAndWords(prefix: String, words: Set<String>, limit: Int = 4): List<Pair<String, String>> = emptyList()
 }
 
 /**
@@ -109,6 +110,22 @@ class InMemoryBoshiamyStore(parsed: ParsedCin) : BoshiamyStore {
     }
 
     override fun hasPrefix(prefix: String): Boolean = map.keys.any { it.startsWith(prefix) }
+
+    override fun findByPrefixAndWords(prefix: String, words: Set<String>, limit: Int): List<Pair<String, String>> {
+        if (prefix.isEmpty() || words.isEmpty() || limit <= 0) return emptyList()
+        val out = ArrayList<Pair<String, String>>(limit)
+        for ((k, list) in map) {
+            if (k.length > prefix.length && k.startsWith(prefix)) {
+                for (w in list) {
+                    if (w in words) {
+                        out.add(k to w)
+                        if (out.size >= limit) return out
+                    }
+                }
+            }
+        }
+        return out
+    }
 }
 
 /**
@@ -337,12 +354,16 @@ class BoshiamyEngine(
                         val charScore = (lexicon?.getCharScore(w) ?: 0.0) * 0.70
                         val isParticle = w.length == 1 && w[0] in "的了嗎呢吧著過們"
                         val singleCodePenalty = if (codeLen == 1 && bestPhraseBonus <= 0.0 && !isParticle) -0.65 else 0.0
+                        val repeatedParticlePenalty = if (
+                            isParticle && bestPhraseBonus <= 0.0 &&
+                            hyp.text.isNotEmpty() && hyp.text.last() == w[0]
+                        ) -2.5 else 0.0
                         val numeralChainPenalty = if (
                             codeLen == 1 && bestPhraseBonus <= 0.0 &&
                             w.length == 1 && w[0] in PhraseLexicon.CHINESE_NUMERALS &&
                             hyp.text.isNotEmpty() && hyp.text.last() in PhraseLexicon.CHINESE_NUMERALS
                         ) -1.5 else 0.0
-                        val stepScore = codeLen * 1.05 - 2.10 + singleCodePenalty + numeralChainPenalty -
+                        val stepScore = codeLen * 1.05 - 2.10 + singleCodePenalty + repeatedParticlePenalty + numeralChainPenalty -
                             idx * 0.55 + charScore + bestPhraseBonus
                         val totalScore = hyp.score + stepScore
                         var newMask = hyp.coveredMask
@@ -462,6 +483,45 @@ class BoshiamyEngine(
                 if (seen.add(w)) {
                     results.add(BoshiamyCandidate(w, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.EXACT))
                     if (results.size >= limit) return results
+                }
+            }
+        }
+
+        // 1b. Phrase-guided prefix completion (e.g. ddofdu -> 照明e):
+        //     When no whole-phrase or 100%-covered segmentation exists yet, check if a reachable
+        //     prefix's last char forms a known phrase with a char whose code starts with the tail.
+        if (lexicon != null && directExact.isEmpty() && wholePhraseTier.isEmpty() && fullCoverageTier.isEmpty() && n > 1) {
+            val guided = ArrayList<Triple<BoshiamyCandidate, Double, Int>>()
+            val minPos = maxOf(1, n - (MAX_SINGLE_LEN - 1))
+            for (pos in n - 1 downTo minPos) {
+                val tail = buffer.substring(pos)
+                if (tail.length >= MAX_SINGLE_LEN) break
+                val baseHyps = dp[pos].filter { it.text.isNotEmpty() && !isFragmentedNoise(it, pos) }.take(2)
+                for (h in baseHyps) {
+                    val lastCh = h.text.last()
+                    val nextList = lexicon.getFollowingChars(lastCh, 40)
+                    if (nextList.isEmpty()) continue
+                    val nextSet = HashSet<String>(nextList)
+                    val hits = store.findByPrefixAndWords(tail, nextSet, 4)
+                    for ((fullTailCode, nextWord) in hits) {
+                        val combined = h.text + nextWord
+                        val pairBonus = lexicon.getPhraseBonus(lastCh.toString() + nextWord)
+                        val rankScore = pairBonus - (fullTailCode.length - tail.length) * 0.35 + h.score * 0.1
+                        val cand = BoshiamyCandidate(
+                            text = combined,
+                            code = buffer.substring(0, pos) + fullTailCode,
+                            exact = false,
+                            consumeLength = n,
+                            kind = BoshiamyCandidateKind.PREFIX
+                        )
+                        guided.add(Triple(cand, rankScore, fullTailCode.length - tail.length))
+                    }
+                }
+            }
+            for ((cand, _, _) in guided.sortedWith(compareByDescending<Triple<BoshiamyCandidate, Double, Int>> { it.second }.thenBy { it.third })) {
+                if (seen.add(cand.text)) {
+                    results.add(cand)
+                    if (results.size >= minOf(3, limit)) break
                 }
             }
         }

@@ -308,7 +308,7 @@ class GraffitiInputMethodService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#0B1017"))
-            setPadding(dp(10), dp(1), dp(10), dp(1))
+            setPadding(dp(10), dp(0), dp(10), dp(2))
         }
         composingView = TextView(this).apply {
             textSize = 11.5f
@@ -325,7 +325,7 @@ class GraffitiInputMethodService : InputMethodService() {
         ))
         candidateStrip.addView(composingRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(18)
+            dp(20)
         ))
 
         val candidateRow = LinearLayout(this).apply {

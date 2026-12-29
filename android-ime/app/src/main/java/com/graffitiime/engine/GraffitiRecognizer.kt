@@ -279,10 +279,38 @@ class GraffitiRecognizer(jsonString: String) {
         val startsLeftwardLoop = norm.startDir.x < -0.15 && minLoopReturnDist < 0.30
         val dippedLow = pts.any { it.y > 0.18 }
         val startsTopLeftDown = first.x < -0.05 && first.y < -0.05 && norm.startDir.y > 0.40
-        val hasRightHorizTopTail = !startsLeftwardLoop && startsTopLeftDown && dippedLow &&
+
+        // Detect lowercase 'y' two-dip shape: U-bowl bottom -> rise -> second lower descender drop.
+        // Without this check, a 'y' whose up-right tail ends slightly high triggers hasRightHorizTopTail
+        // and gifts 'V' a large bonus.
+        var hasSecondDrop = false
+        if (startsTopLeftDown) {
+            var firstValleyY = pts[0].y
+            var firstValleyIdx = 0
+            for (i in 1 until (pts.size * 3) / 5) {
+                val y = pts[i].y
+                if (y > firstValleyY) {
+                    firstValleyY = y
+                    firstValleyIdx = i
+                } else if (firstValleyIdx >= 2 && firstValleyY - pts[0].y >= 0.18 && firstValleyY - y >= 0.14) {
+                    var peakAfterValleyY = y
+                    for (j in (i + 1) until pts.size) {
+                        if (pts[j].y < peakAfterValleyY) {
+                            peakAfterValleyY = pts[j].y
+                        } else if (pts[j].y - peakAfterValleyY >= 0.22 && pts[j].y > firstValleyY + 0.08) {
+                            hasSecondDrop = true
+                            break
+                        }
+                    }
+                    break
+                }
+            }
+        }
+
+        val hasRightHorizTopTail = !startsLeftwardLoop && !hasSecondDrop && startsTopLeftDown && dippedLow &&
             last.x > 0.15 && last.y < -0.05 &&
             norm.endDir.x > 0.55 && kotlin.math.abs(norm.endDir.y) < 0.55
-        val endsUpwardNoTail = !startsLeftwardLoop && startsTopLeftDown && dippedLow &&
+        val endsUpwardNoTail = !startsLeftwardLoop && !hasSecondDrop && startsTopLeftDown && dippedLow &&
             last.y < -0.05 && norm.endDir.y < -0.40 && norm.endDir.x < 0.45
 
         if (startsLeftwardLoop) {
@@ -295,7 +323,11 @@ class GraffitiRecognizer(jsonString: String) {
             adjust("Q", +0.14)
         }
 
-        if (hasRightHorizTopTail) {
+        if (hasSecondDrop) {
+            adjust("Y", -0.08)
+            adjust("V", +0.16)
+            adjust("U", +0.12)
+        } else if (hasRightHorizTopTail) {
             adjust("V", -0.08)
             adjust("U", +0.16)
         } else if (endsUpwardNoTail) {

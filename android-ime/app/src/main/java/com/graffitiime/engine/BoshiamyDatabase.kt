@@ -292,4 +292,30 @@ class BoshiamyDatabase(context: Context) :
             return c.moveToFirst()
         }
     }
+
+    override fun findByPrefixAndWords(prefix: String, words: Set<String>, limit: Int): List<Pair<String, String>> {
+        if (prefix.isEmpty() || words.isEmpty() || limit <= 0) return emptyList()
+        val out = ArrayList<Pair<String, String>>(limit)
+        val db = readableDatabase
+        val upperBound = prefix + "\uFFFF"
+        val wordList = words.take(64)
+        val placeholders = wordList.joinToString(",") { "?" }
+        val args = Array(wordList.size + 3) { "" }
+        args[0] = prefix
+        args[1] = upperBound
+        for (i in wordList.indices) args[i + 2] = wordList[i]
+        args[wordList.size + 2] = limit.toString()
+        db.rawQuery(
+            "SELECT code, word FROM $TABLE_ENTRIES WHERE code > ? AND code < ? AND word IN ($placeholders) ORDER BY length(code) ASC, ord ASC LIMIT ?",
+            args
+        ).use { c ->
+            while (c.moveToNext()) {
+                val code = c.getString(0)
+                if (code.startsWith(prefix)) {
+                    out.add(code to c.getString(1))
+                }
+            }
+        }
+        return out
+    }
 }

@@ -659,4 +659,70 @@ class GraffitiMixEngineTest {
         val cands = engine.getCandidates()
         assertEquals("高度降低", cands.first().text)
     }
+
+    @Test
+    fun testYHighTailNotConfusedWithV() {
+        val yGuide = graffitiRec.letterGuides.first { it.label == "Y" }.primaryStroke
+        assertEquals("Y", graffitiRec.recognize(yGuide, GraffitiMode.ENGLISH)?.label)
+
+        // Hand-drawn lowercase 'y' whose closing tail sweeps up-right ending high and nearly horizontal
+        val yHighTail = listOf(
+            Pt(22.0, 14.0), Pt(24.0, 38.0), Pt(36.0, 52.0), Pt(56.0, 50.0),
+            Pt(68.0, 32.0), Pt(68.0, 16.0), Pt(68.0, 48.0), Pt(68.0, 82.0),
+            Pt(50.0, 92.0), Pt(34.0, 80.0), Pt(56.0, 46.0), Pt(86.0, 40.0)
+        )
+        assertEquals("Y", graffitiRec.recognize(yHighTail, GraffitiMode.ENGLISH)?.label)
+
+        // V with horizontal top tail and U without tail must remain accurate
+        val vGuide = graffitiRec.letterGuides.first { it.label == "V" }.primaryStroke
+        val uGuide = graffitiRec.letterGuides.first { it.label == "U" }.primaryStroke
+        assertEquals("V", graffitiRec.recognize(vGuide, GraffitiMode.ENGLISH)?.label)
+        assertEquals("U", graffitiRec.recognize(uGuide, GraffitiMode.ENGLISH)?.label)
+    }
+
+    @Test
+    fun testBoshiamyRepeatedParticleAndPhraseGuidedCompletion() {
+        val cin = """
+            %ename testddof
+            %cname 測試照與的
+            %chardef begin
+            d 的
+            dd 日
+            u 以
+            ddof 照
+            due 明
+            ofdu 囓
+            yg 樣
+            z 子
+            %chardef end
+        """.trimIndent()
+        val lexicon = PhraseLexicon(dictJson)
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(cin)), lexicon).apply {
+            continuousMode = true
+        }
+
+        // 1. ddofdu -> 照明 (PREFIX, remaining "e") promoted to #1, beating 的的囓 / 照的以
+        for (c in "ddofdu") engine.appendChar(c.toString())
+        val duCands = engine.getCandidates()
+        assertEquals("照明", duCands.first().text)
+        assertEquals(BoshiamyCandidateKind.PREFIX, duCands.first().kind)
+        assertEquals("ddofdue", duCands.first().code)
+        assertFalse("的的囓 should not be #1", duCands.first().text == "的的囓")
+        engine.clear()
+
+        // 2. ddofd -> 照明 (PREFIX, remaining "ue") also promoted to #1
+        for (c in "ddofd") engine.appendChar(c.toString())
+        assertEquals("照明", engine.getCandidates().first().text)
+        engine.clear()
+
+        // 3. Single 'd' -> 的 must remain intact
+        engine.appendChar("d")
+        assertEquals("的", engine.getCandidates().first().text)
+        engine.clear()
+
+        // 4. 'd' + 'ygz' -> 的樣子 must remain intact (no penalty on non-repeated leading particle)
+        for (c in "dygz") engine.appendChar(c.toString())
+        assertEquals("的樣子", engine.getCandidates().first().text)
+        engine.clear()
+    }
 }

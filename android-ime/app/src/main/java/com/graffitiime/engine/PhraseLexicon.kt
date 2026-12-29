@@ -24,6 +24,8 @@ class PhraseLexicon(dictJson: String) {
     private val charScores = HashMap<String, Double>()
     private val userFreq = HashMap<String, Int>()
     private val manualPhrases = LinkedHashSet<String>()
+    /** prevChar -> distinct following 1-char continuations ranked by best phrase score. */
+    private val followingChars = HashMap<Char, List<String>>()
 
     /** char -> Bopomofo syllables (with tone marks, as used in dict keys), most common reading first. */
     private val charReadings = HashMap<Char, List<String>>()
@@ -35,6 +37,7 @@ class PhraseLexicon(dictJson: String) {
     init {
         val root = JSONObject(dictJson)
         val charOcc = HashMap<String, Int>()
+        val followRaw = HashMap<Char, HashMap<String, Double>>()
 
         val phrasesObj = root.optJSONObject("phrases")
         if (phrasesObj != null) {
@@ -51,12 +54,24 @@ class PhraseLexicon(dictJson: String) {
                     if (prev == null || score > prev) {
                         phraseScores[p] = score
                     }
+                    for (idx in 0 until p.length - 1) {
+                        val nextCh = p[idx + 1].toString()
+                        val m = followRaw.getOrPut(p[idx]) { HashMap() }
+                        val prevS = m[nextCh]
+                        if (prevS == null || score > prevS) m[nextCh] = score
+                    }
                     for (ch in p) {
                         val s = ch.toString()
                         charOcc[s] = (charOcc[s] ?: 0) + 1
                     }
                 }
             }
+        }
+        for ((ch, m) in followRaw) {
+            followingChars[ch] = m.entries
+                .sortedByDescending { it.value }
+                .take(48)
+                .map { it.key }
         }
 
         val readingRanks = HashMap<Char, ArrayList<Pair<String, Int>>>()
@@ -84,6 +99,12 @@ class PhraseLexicon(dictJson: String) {
         for ((ch, list) in readingRanks) {
             charReadings[ch] = list.sortedBy { it.second }.map { it.first }.distinct()
         }
+    }
+
+    /** Returns likely single-character continuations that form a known phrase after [prevChar]. */
+    fun getFollowingChars(prevChar: Char, limit: Int = 40): List<String> {
+        val base = followingChars[prevChar].orEmpty()
+        return if (base.size > limit) base.take(limit) else base
     }
 
     fun loadUserFrequencies(freqMap: Map<String, Int>) {
