@@ -453,26 +453,25 @@ class BoshiamyEngine(
         val phraseFull = meaningfulFull.filter {
             it.matchedPhrase && (it.phraseCoveredChars.toDouble() / it.text.length) >= 0.50
         }
-        val compactNonPhraseFull = meaningfulFull.filter { it !in phraseFull }
 
         fun isAccidentalAllSingle(h: BeamHyp): Boolean =
             h.singleCodeCount >= h.text.length && lexicon?.isManualPhrase(h.text) != true
 
-        // Tiered ordering (within each tier, descending beam score is preserved):
-        // 1. Whole-phrase match in lexicon/manual phrases
-        // 2. 100% actually covered by known phrases with no orphan chars (e.g. 高度+降低 > 高度入少有一)
-        // 3. Partial phrase coverage (>= 50%)
-        // 4. Compact non-phrase segmentations (e.g. fwv+eei -> 匯出)
+        // Strict lexicon mode (Option A):
+        // Only emit multi-character combinations that are 100% covered by known/manual phrases.
+        // - Tier 1: whole-phrase match in lexicon/manual phrases
+        // - Tier 2: 100% covered by multiple known/manual phrases with no orphan chars
+        // Any non-lexicon combo (e.g. 高度入少有一, 的的囓, 照的以, 口高高一一世re) is excluded
+        // so the user can immediately pick the longest valid leading word/character and continue.
         val wholePhraseTier = phraseFull.filter { it.isWholeKnownPhrase && !isAccidentalAllSingle(it) }
         val fullCoverageTier = phraseFull.filter { it !in wholePhraseTier && it.fullCoverage && !isAccidentalAllSingle(it) }
-        val partialPhraseTier = phraseFull.filter { it !in wholePhraseTier && it !in fullCoverageTier }
-        val orderedFull = wholePhraseTier + fullCoverageTier + partialPhraseTier + compactNonPhraseFull
+        val strictFull = wholePhraseTier + fullCoverageTier
 
         // 1. If buffer itself has direct exact single-char match(es):
         if (directExact.isNotEmpty()) {
             // Promote strong multi-char phrase matches (e.g. "cid" -> "中的") ahead only when
             // the entire text is phrase-covered and not made solely of 1-code radicals (unless manually added)
-            for (h in wholePhraseTier + fullCoverageTier) {
+            for (h in strictFull) {
                 if (h.text.length >= 2 && seen.add(h.text)) {
                     results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                     if (results.size >= 2) break
@@ -487,16 +486,32 @@ class BoshiamyEngine(
             }
         }
 
-        // 1b. Phrase-guided prefix completion (e.g. ddofdu -> 照明e):
-        //     When no whole-phrase or 100%-covered segmentation exists yet, check if a reachable
-        //     prefix's last char forms a known phrase with a char whose code starts with the tail.
-        if (lexicon != null && directExact.isEmpty() && wholePhraseTier.isEmpty() && fullCoverageTier.isEmpty() && n > 1) {
+        // 2. Strict full-buffer phrase segmentations (whole phrase > 100% covered multi-phrase)
+        var addedFull = 0
+        for (h in strictFull) {
+            if (seen.add(h.text)) {
+                results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
+                addedFull++
+                if (results.size >= limit) return results
+                if (addedFull >= 4) break
+            }
+        }
+
+        // 3. Phrase-guided prefix completion (e.g. ddofdu -> 照明e, ooqqeej -> 戰爭re):
+        //    Only runs when no strict full-buffer phrase exists yet. Prefix must be a single
+        //    valid char or a 100%-covered lexicon phrase (never fragmented garbage like 口高高一一).
+        if (lexicon != null && directExact.isEmpty() && strictFull.isEmpty() && n > 1) {
             val guided = ArrayList<Triple<BoshiamyCandidate, Double, Int>>()
             val minPos = maxOf(1, n - (MAX_SINGLE_LEN - 1))
             for (pos in n - 1 downTo minPos) {
                 val tail = buffer.substring(pos)
                 if (tail.length >= MAX_SINGLE_LEN) break
-                val baseHyps = dp[pos].filter { it.text.isNotEmpty() && !isFragmentedNoise(it, pos) }.take(2)
+                val baseHyps = dp[pos].filter { h ->
+                    h.text.isNotEmpty() && !isSuppressedNumeralChain(h.text) && (
+                        h.text.length == 1 ||
+                            ((h.isWholeKnownPhrase || h.fullCoverage) && !isAccidentalAllSingle(h))
+                        )
+                }.take(2)
                 for (h in baseHyps) {
                     val lastCh = h.text.last()
                     val nextList = lexicon.getFollowingChars(lastCh, 40)
@@ -526,39 +541,6 @@ class BoshiamyEngine(
             }
         }
 
-        // 2. Full-buffer tiered segmentations
-        var addedFull = 0
-        for (h in orderedFull) {
-            if (seen.add(h.text)) {
-                results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
-                addedFull++
-                if (results.size >= limit) return results
-                if (addedFull >= 4) break
-            }
-        }
-
-        // 3. If the trailing letters are an incomplete radical, combine best reachable prefix + tail completion
-        if (meaningfulFull.isEmpty() && n > 1) {
-            for (pos in n - 1 downTo 1) {
-                val baseHyps = dp[pos].filter { !isFragmentedNoise(it, pos) }
-                if (baseHyps.isEmpty()) continue
-                val tail = buffer.substring(pos)
-                if (tail.length > MAX_SINGLE_LEN) break
-                val tailPrefs = store.getByPrefix(tail, 4)
-                if (tailPrefs.isNotEmpty()) {
-                    val prefixText = baseHyps[0].text
-                    for ((k, w) in tailPrefs) {
-                        val combined = prefixText + w
-                        if (seen.add(combined)) {
-                            results.add(BoshiamyCandidate(combined, buffer.substring(0, pos) + k, exact = false, consumeLength = n, kind = BoshiamyCandidateKind.PREFIX))
-                            if (results.size >= limit) return results
-                        }
-                    }
-                    break
-                }
-            }
-        }
-
         // 4. Direct prefix matches when buffer is short (e.g. typing a single 3-4 code character)
         if (n <= MAX_SINGLE_LEN && results.size < limit) {
             for ((k, w) in store.getByPrefix(buffer, limit - results.size + 4)) {
@@ -569,19 +551,25 @@ class BoshiamyEngine(
             }
         }
 
-        // 5. Partial-prefix phrase & char candidates (consuming from index 0 so user can commit piece by piece)
+        // 5. Partial-prefix strict lexicon phrases (consuming from index 0 so user can commit piece by piece)
         if (n >= 2 && results.size < limit) {
             val maxPrefixPos = minOf(n - 1, 14)
             for (endPos in maxPrefixPos downTo 1) {
                 val hyps = dp[endPos]
                 if (hyps.isEmpty()) continue
-                for (h in hyps.take(2)) {
-                    if (h.text.length >= 2 && h.matchedPhrase && !isSuppressedNumeralChain(h.text) && seen.add(h.text)) {
+                for (h in hyps) {
+                    if (h.text.length >= 2 &&
+                        (h.isWholeKnownPhrase || h.fullCoverage) &&
+                        !isAccidentalAllSingle(h) &&
+                        !isSuppressedNumeralChain(h.text) &&
+                        seen.add(h.text)
+                    ) {
                         results.add(BoshiamyCandidate(h.text, buffer.substring(0, endPos), exact = true, consumeLength = endPos, kind = BoshiamyCandidateKind.PARTIAL))
                         if (results.size >= limit) return results
                     }
                 }
             }
+            // 6. Longest valid single-char prefix matches (e.g. ooqq -> 戰, remaining eej stays in buffer)
             for (codeLen in minOf(MAX_SINGLE_LEN, n - 1) downTo 1) {
                 val sub = buffer.substring(0, codeLen)
                 for (w in getExactCached(sub).take(3)) {
@@ -589,15 +577,6 @@ class BoshiamyEngine(
                         results.add(BoshiamyCandidate(w, sub, exact = true, consumeLength = codeLen, kind = BoshiamyCandidateKind.PARTIAL))
                         if (results.size >= limit) return results
                     }
-                }
-            }
-        }
-
-        // 6. Only if nothing else matched at all, fall back to any remaining full-buffer segmentation
-        if (results.isEmpty()) {
-            for (h in fullHyps.take(2)) {
-                if (seen.add(h.text)) {
-                    results.add(BoshiamyCandidate(h.text, buffer, exact = true, consumeLength = n, kind = BoshiamyCandidateKind.FULL_PHRASE))
                 }
             }
         }

@@ -363,30 +363,40 @@ class GraffitiMixEngineTest {
             continuousMode = true
         }
 
-        // User's exact continuous example: rfnctmhcidcaurbpwyu -> 夢想中的輸入法
+        // Strict lexicon mode (Option A): 夢想 is known, 中的 is NOT in dict, 輸入法 is known.
+        // So user gets partial phrase 夢想 first, then 中, 的, then full phrase 輸入法.
         for (c in "rfnctmhcidcaurbpwyu") {
             assertNull(engine.appendChar(c.toString()))
         }
         val cands = engine.getCandidates()
         assertTrue("Expected candidates for continuous Boshiamy", cands.isNotEmpty())
-        assertEquals("夢想中的輸入法", cands[0].text)
-
-        // Partial prefix pick: commit "夢想" leaves "cidcaurbpwyu"
-        val dreamIdx = cands.indexOfFirst { it.text == "夢想" }
-        assertTrue("Expected prefix phrase '夢想' in candidates", dreamIdx >= 0)
-        assertEquals("夢想", engine.commitCandidate(dreamIdx))
+        assertEquals("夢想", cands[0].text)
+        assertEquals(BoshiamyCandidateKind.PARTIAL, cands[0].kind)
+        assertEquals("夢想", engine.commitCandidate(0))
         assertEquals("cidcaurbpwyu", engine.buffer)
-        assertEquals("中的輸入法", engine.commitTop())
+        assertEquals("中", engine.commitCandidate(engine.getCandidates().indexOfFirst { it.text == "中" }))
+        assertEquals("dcaurbpwyu", engine.buffer)
+        assertEquals("的", engine.commitCandidate(engine.getCandidates().indexOfFirst { it.text == "的" }))
+        assertEquals("caurbpwyu", engine.buffer)
+        assertEquals("輸入法", engine.commitTop())
         assertEquals("", engine.buffer)
 
-        // Compact non-phrase word: fwveei -> 匯出 (NOT fragmented noise 四五要一一後)
+        // Unknown 2-char combo fwveei (匯出 not in dict): picks 匯 first (NOT fragmented noise 四五要一一後),
+        // then 出; ldChain learns 匯出 so next time it appears directly as FULL_PHRASE.
         for (c in "fwveei") engine.appendChar(c.toString())
         val exportCands = engine.getCandidates()
-        assertEquals("匯出", exportCands.first().text)
+        assertEquals("匯", exportCands.first().text)
+        assertEquals(BoshiamyCandidateKind.PARTIAL, exportCands.first().kind)
         assertFalse(
             "Fragmented noise should be filtered out",
             exportCands.any { it.text == "四五要一一後" }
         )
+        assertEquals("匯", engine.commitCandidate(0))
+        assertEquals("eei", engine.buffer)
+        assertEquals("出", engine.commitTop())
+        assertEquals("", engine.buffer)
+        for (c in "fwveei") engine.appendChar(c.toString())
+        assertEquals("匯出", engine.getCandidates().first().text)
         engine.clear()
 
         // User phrase learning promotes custom personal phrase
@@ -610,7 +620,8 @@ class GraffitiMixEngineTest {
         engine.appendChar("e")
         engine.appendChar("f")
         val cands = engine.getCandidates()
-        assertTrue("Expected FULL_PHRASE candidate", cands.any { it.kind == BoshiamyCandidateKind.FULL_PHRASE })
+        // Before learning, unknown combo 甲乙丙 must NOT appear as FULL_PHRASE; user picks valid leading chars
+        assertFalse("Unknown combo 甲乙丙 should not appear before learning", cands.any { it.text == "甲乙丙" })
         val partialIdx = cands.indexOfFirst { it.kind == BoshiamyCandidateKind.PARTIAL && it.text == "甲" }
         assertTrue("Expected PARTIAL candidate 甲", partialIdx >= 0)
 
@@ -631,6 +642,12 @@ class GraffitiMixEngineTest {
 
         assertTrue("Expected combined phrase 甲乙丙 to be learned via ldChain", committed.contains("甲乙丙"))
         assertTrue("Expected 甲乙丙 to be recorded in PhraseLexicon", lexicon.getUserCount("甲乙丙") >= 1)
+
+        // After learning via ldChain, typing abcdef now yields 甲乙丙 as FULL_PHRASE
+        for (c in "abcdef") engine.appendChar(c.toString())
+        assertEquals("甲乙丙", engine.getCandidates().first().text)
+        assertEquals(BoshiamyCandidateKind.FULL_PHRASE, engine.getCandidates().first().kind)
+        engine.clear()
     }
 
     @Test
@@ -723,6 +740,48 @@ class GraffitiMixEngineTest {
         // 4. 'd' + 'ygz' -> 的樣子 must remain intact (no penalty on non-repeated leading particle)
         for (c in "dygz") engine.appendChar(c.toString())
         assertEquals("的樣子", engine.getCandidates().first().text)
+        engine.clear()
+    }
+
+    @Test
+    fun testBoshiamyStrictLexiconModeForOoqqeej() {
+        val cin = """
+            %ename teststrict
+            %cname 測試嚴格詞庫模式
+            %chardef begin
+            o 口
+            q 高
+            e 一
+            j 世
+            jre 爭
+            ooqq 戰
+            %chardef end
+        """.trimIndent()
+        val lexicon = PhraseLexicon(dictJson)
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(cin)), lexicon).apply {
+            continuousMode = true
+        }
+
+        // Case 1: ooqqeej where 爭 is coded differently (eej has no completion to 爭) -> 戰 (longest valid leading char) MUST be #1
+        for (c in "ooqqeej") engine.appendChar(c.toString())
+        val cands = engine.getCandidates()
+        assertEquals("戰", cands.first().text)
+        assertEquals(BoshiamyCandidateKind.PARTIAL, cands.first().kind)
+        assertEquals(4, cands.first().consumeLength)
+        assertFalse("Garbage combo 口高高一一世 must never appear", cands.any { it.text.contains("口高高") })
+
+        // Picking 戰 leaves remaining "eej" in buffer
+        assertEquals("戰", engine.commitCandidate(0))
+        assertEquals("eej", engine.buffer)
+        engine.clear()
+
+        // Case 2: ooqqj where 爭 = jre -> phrase-guided completion emits 戰爭 (PREFIX) first, then 戰 (PARTIAL)
+        for (c in "ooqqj") engine.appendChar(c.toString())
+        val guided = engine.getCandidates()
+        assertEquals("戰爭", guided.first().text)
+        assertEquals(BoshiamyCandidateKind.PREFIX, guided.first().kind)
+        assertEquals("ooqqjre", guided.first().code)
+        assertTrue(guided.any { it.text == "戰" && it.kind == BoshiamyCandidateKind.PARTIAL })
         engine.clear()
     }
 }
