@@ -784,4 +784,44 @@ class GraffitiMixEngineTest {
         assertTrue(guided.any { it.text == "戰" && it.kind == BoshiamyCandidateKind.PARTIAL })
         engine.clear()
     }
+
+    @Test
+    fun testUserAndManualPhraseGuidedCompletion() {
+        val cin = """
+            %ename testufollow
+            %cname 測試自訂詞聯想補碼
+            %chardef begin
+            fw 匯
+            eei 出
+            ab 貓
+            cdef 咖啡
+            %chardef end
+        """.trimIndent()
+        val lexicon = PhraseLexicon(dictJson)
+        val engine = BoshiamyEngine(InMemoryBoshiamyStore(CinParser.parse(cin)), lexicon).apply {
+            continuousMode = true
+        }
+
+        // Before learning, "fw"+"e" has no phrase-guided completion for 匯出
+        for (c in "fwe") engine.appendChar(c.toString())
+        assertFalse(engine.getCandidates().any { it.text == "匯出" })
+        engine.clear()
+
+        // After auto-learning 匯出, "fwe" immediately suggests 匯出 (PREFIX, remaining "ei")
+        lexicon.recordUsage("匯出")
+        assertTrue(lexicon.getFollowingChars('匯').contains("出"))
+        for (c in "fwe") engine.appendChar(c.toString())
+        val autoCands = engine.getCandidates()
+        assertEquals("匯出", autoCands.first().text)
+        assertEquals(BoshiamyCandidateKind.PREFIX, autoCands.first().kind)
+        assertEquals("fweei", autoCands.first().code)
+        engine.clear()
+
+        // Manual phrase 貓咖啡 also triggers following-char completion & survives clearUserFrequencies()
+        lexicon.addManualPhrase("貓咖啡")
+        assertEquals("咖", lexicon.getFollowingChars('貓').first())
+        lexicon.clearUserFrequencies()
+        assertFalse(lexicon.getFollowingChars('匯').contains("出"))
+        assertTrue(lexicon.getFollowingChars('貓').contains("咖"))
+    }
 }

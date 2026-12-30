@@ -26,6 +26,8 @@ class PhraseLexicon(dictJson: String) {
     private val manualPhrases = LinkedHashSet<String>()
     /** prevChar -> distinct following 1-char continuations ranked by best phrase score. */
     private val followingChars = HashMap<Char, List<String>>()
+    /** prevChar -> following 1-char continuations from user-learned & manual phrases. */
+    private val userFollowingChars = HashMap<Char, LinkedHashSet<String>>()
 
     /** char -> Bopomofo syllables (with tone marks, as used in dict keys), most common reading first. */
     private val charReadings = HashMap<Char, List<String>>()
@@ -101,24 +103,58 @@ class PhraseLexicon(dictJson: String) {
         }
     }
 
-    /** Returns likely single-character continuations that form a known phrase after [prevChar]. */
+    private fun indexUserFollowing(text: String) {
+        if (text.length < 2) return
+        for (i in 0 until text.length - 1) {
+            userFollowingChars.getOrPut(text[i]) { LinkedHashSet() }.add(text[i + 1].toString())
+        }
+    }
+
+    private fun rebuildUserFollowing() {
+        userFollowingChars.clear()
+        for (p in manualPhrases) indexUserFollowing(p)
+        for ((p, count) in userFreq) {
+            if (count > 0) indexUserFollowing(p)
+        }
+    }
+
+    /**
+     * Returns likely single-character continuations that form a known phrase after [prevChar].
+     * Manual and user-learned phrases are placed first so they are never crowded out.
+     */
     fun getFollowingChars(prevChar: Char, limit: Int = 40): List<String> {
+        val userSet = userFollowingChars[prevChar]
         val base = followingChars[prevChar].orEmpty()
-        return if (base.size > limit) base.take(limit) else base
+        if (userSet.isNullOrEmpty()) {
+            return if (base.size > limit) base.take(limit) else base
+        }
+        val out = LinkedHashSet<String>(min(limit, userSet.size + base.size))
+        for (s in userSet) {
+            out.add(s)
+            if (out.size >= limit) return out.toList()
+        }
+        for (s in base) {
+            out.add(s)
+            if (out.size >= limit) break
+        }
+        return out.toList()
     }
 
     fun loadUserFrequencies(freqMap: Map<String, Int>) {
         userFreq.clear()
         userFreq.putAll(freqMap)
+        rebuildUserFollowing()
     }
 
     fun recordUsage(text: String) {
         if (text.isEmpty()) return
         userFreq[text] = (userFreq[text] ?: 0) + 1
+        indexUserFollowing(text)
     }
 
     fun clearUserFrequencies() {
         userFreq.clear()
+        rebuildUserFollowing()
     }
 
     fun getUserCount(text: String): Int = userFreq[text] ?: 0
@@ -131,6 +167,7 @@ class PhraseLexicon(dictJson: String) {
             val clean = p.trim()
             if (clean.length in 2..MAX_MANUAL_LEN) manualPhrases.add(clean)
         }
+        rebuildUserFollowing()
         manualVersion++
     }
 
@@ -139,6 +176,7 @@ class PhraseLexicon(dictJson: String) {
         val clean = text.trim()
         if (clean.length !in 2..MAX_MANUAL_LEN) return false
         userFreq[clean] = maxOf(userFreq[clean] ?: 0, 1)
+        indexUserFollowing(clean)
         if (!manualPhrases.add(clean)) return false
         manualVersion++
         return true
