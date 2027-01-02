@@ -1,5 +1,7 @@
 # GraffitiMix IME（塗鴉蝦音手寫輸入法）
 
+**繁體中文 | [English](README.en.md)** | **[更新紀錄](CHANGELOG.md)**
+
 > 目前正式版：**`v1.1.1`**（[GitHub Releases](https://github.com/sisyphis/graffiti-mix-ime/releases)）
 > 本專案由開發者與 **Google Antigravity (AGY)** 透過 Vibe Coding 協作開發。
 
