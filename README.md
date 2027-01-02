@@ -1,6 +1,7 @@
 # GraffitiMix IME（塗鴉蝦音手寫輸入法）
 
 > 目前正式版：**`v1.1.1`**（[GitHub Releases](https://github.com/sisyphis/graffiti-mix-ime/releases)）
+> 本專案由開發者與 **Google Antigravity (AGY)** 透過 Vibe Coding 協作開發。
 
 結合 **Palm OS Graffiti 1 手寫**、**嘸蝦米（`.cin` 匯入）**、**大千 41 鍵注音鍵盤**、**漢語拼音** 與 **分類符號表鍵盤** 的 Android 原生輸入法（Kotlin `InputMethodService`）。
 
